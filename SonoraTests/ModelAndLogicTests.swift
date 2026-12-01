@@ -151,3 +151,23 @@ final class FavoritesStoreTests: XCTestCase {
         XCTAssertFalse(store.contains(id))
     }
 }
+
+final class BuildExpiryTests: XCTestCase {
+    func testParsesExpirationFromProfileBlob() throws {
+        let expected = Date(timeIntervalSince1970: 1_800_000_000)
+        let plist = try PropertyListSerialization.data(
+            fromPropertyList: ["Name": "Test", "ExpirationDate": expected], format: .xml, options: 0)
+
+        // A provisioning profile is binary data wrapped around the XML plist.
+        var blob = Data([0x30, 0x82, 0x01, 0xFF, 0x06, 0x09])
+        blob.append(plist)
+        blob.append(Data([0x00, 0x01, 0x02]))
+
+        let parsed = try XCTUnwrap(BuildExpiry.parseExpiration(from: blob))
+        XCTAssertEqual(parsed.timeIntervalSince1970, expected.timeIntervalSince1970, accuracy: 1)
+    }
+
+    func testReturnsNilWhenThereIsNoPlist() {
+        XCTAssertNil(BuildExpiry.parseExpiration(from: Data([0x01, 0x02, 0x03])))
+    }
+}

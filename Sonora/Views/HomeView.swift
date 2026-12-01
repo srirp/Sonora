@@ -13,6 +13,8 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
+                    expiryBanner
+
                     if playerViewModel.currentTrack != nil {
                         continueCard
                     }
@@ -99,6 +101,33 @@ struct HomeView: View {
             .background(Color.black.ignoresSafeArea())
             .navigationTitle(greeting)
             .toolbarColorScheme(.dark, for: .navigationBar)
+        }
+    }
+
+    // MARK: - Install expiry warning
+
+    @ViewBuilder
+    private var expiryBanner: some View {
+        if BuildExpiry.isExpiringSoon, let expiry = BuildExpiry.expirationDate {
+            let expired = expiry <= Date()
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.title3)
+                    .foregroundStyle(expired ? .red : .orange)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(expired ? "This install has expired" : "This install expires soon")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Text("Reinstall from Xcode \(expired ? "now" : "before") \(Text(expiry, format: .dateTime.weekday().month().day().hour().minute())) to keep using Sonora. Your songs and settings are kept.")
+                        .font(.subheadline)
+                        .foregroundStyle(.gray)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(expired ? Color.red : Color.orange, lineWidth: 1))
+            .padding(.horizontal, 16)
         }
     }
 

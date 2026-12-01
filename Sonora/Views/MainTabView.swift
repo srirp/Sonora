@@ -33,7 +33,10 @@ struct MainTabView: View {
             MiniPlayerView(playerViewModel: playerViewModel)
         }
         .preferredColorScheme(.dark)
-        .task { playerViewModel.restoreSession(context: modelContext) }
+        .task {
+            playerViewModel.restoreSession(context: modelContext)
+            BuildExpiry.scheduleReminder()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { playerViewModel.saveSession() }
         }
