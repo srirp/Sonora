@@ -118,7 +118,7 @@ struct HomeView: View {
                     Text(expired ? "This install has expired" : "This install expires soon")
                         .font(.headline)
                         .foregroundStyle(.white)
-                    Text("Reinstall from Xcode \(expired ? "now" : "before") \(Text(expiry, format: .dateTime.weekday().month().day().hour().minute())) to keep using Sonora. Your songs and settings are kept.")
+                    Text("Reinstall from Xcode \(expired ? "now" : "before") \(Text(expiry, format: .dateTime.weekday().month().day().hour().minute())) to keep using SrikiPlay. Your songs and settings are kept.")
                         .font(.subheadline)
                         .foregroundStyle(.gray)
                 }

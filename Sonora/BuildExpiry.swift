@@ -41,7 +41,7 @@ enum BuildExpiry {
             guard granted else { return }
 
             let content = UNMutableNotificationContent()
-            content.title = "Sonora expires tomorrow"
+            content.title = "SrikiPlay expires tomorrow"
             content.body = "Reinstall it from Xcode before then, or it won't open."
             content.sound = .default
 
