@@ -1,10 +1,14 @@
 import Foundation
+import Observation
 
 /// Size-limited cache for Google Drive audio. Songs are downloaded here just before they play
 /// (and the next one is prefetched), never into the Library. Oldest files are evicted once the
 /// cache exceeds its limit; the current and next song are never evicted. Lives in Caches/, so
 /// iOS can also reclaim it when the phone runs low on space.
+///
+/// Songs the user chose to "Keep Offline" live in a separate folder that is never evicted.
 @MainActor
+@Observable
 final class DriveCache {
     static let shared = DriveCache()
 
@@ -14,7 +18,7 @@ final class DriveCache {
     private static let limitKey = "sonora_drive_cache_limit_mb"
 
     /// Drive file IDs that must not be evicted (current + next song).
-    var protectedIDs: Set<String> = []
+    @ObservationIgnored var protectedIDs: Set<String> = []
 
     var limitMB: Int {
         get {
@@ -35,7 +39,7 @@ final class DriveCache {
 
     /// Waits for connectivity instead of failing when the signal drops (tunnels, weak coverage)
     /// and allows long stalls on slow connections.
-    private let session: URLSession = {
+    @ObservationIgnored private let session: URLSession = {
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true
         config.timeoutIntervalForRequest = 120
@@ -43,15 +47,35 @@ final class DriveCache {
         return URLSession(configuration: config)
     }()
 
-    private var prefetchTask: Task<Void, Never>?
-    private let directory: URL
-    private var inFlight: [String: Task<URL, Error>] = [:]
+    @ObservationIgnored private var prefetchTask: Task<Void, Never>?
+    @ObservationIgnored private let directory: URL
+    @ObservationIgnored private let offlineDirectory: URL
+    @ObservationIgnored private var inFlight: [String: Task<URL, Error>] = [:]
+    @ObservationIgnored private var offlineCancelled = false
+
+    /// Drive file IDs with a temporary cached copy / a permanent offline copy (for the UI).
+    private(set) var cachedIDs: Set<String> = []
+    private(set) var offlineIDs: Set<String> = []
+    /// Set while "Keep Offline" is downloading several songs.
+    private(set) var offlineProgress: OfflineProgress?
+
+    struct OfflineProgress {
+        var done: Int
+        var total: Int
+    }
 
     private init() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         directory = caches.appendingPathComponent("DriveCache", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        offlineDirectory = support.appendingPathComponent("Offline", isDirectory: true)
+        try? FileManager.default.createDirectory(at: offlineDirectory, withIntermediateDirectories: true)
+
         removeLegacyStreamingFolder()
+        refreshCachedIDs()
+        refreshOfflineIDs()
     }
 
     // MARK: - Public
@@ -89,7 +113,7 @@ final class DriveCache {
     }
 
     func isCached(fileID: String) -> Bool {
-        cachedURL(forFileID: fileID) != nil
+        offlineIDs.contains(fileID) || cachedIDs.contains(fileID)
     }
 
     var sizeBytes: Int64 {
@@ -100,6 +124,7 @@ final class DriveCache {
         for entry in entries() where !protectedIDs.contains(entry.id) {
             try? FileManager.default.removeItem(at: entry.url)
         }
+        refreshCachedIDs()
     }
 
     func trim() {
@@ -111,6 +136,77 @@ final class DriveCache {
             total -= oldest.size
             items.removeAll { $0.id == oldest.id }
         }
+        refreshCachedIDs()
+    }
+
+    // MARK: - Keep offline
+
+    var offlineSizeBytes: Int64 {
+        offlineEntries().reduce(0) { $0 + $1.size }
+    }
+
+    /// Downloads a song into permanent offline storage (it is not counted in, or evicted by, the cache limit).
+    func keepOffline(_ file: DriveFile) async throws {
+        guard !offlineIDs.contains(file.id) else { return }
+        let source = try await localURL(for: file)
+        let destination = offlineDirectory.appendingPathComponent(source.lastPathComponent)
+
+        try? FileManager.default.removeItem(at: destination)
+        try FileManager.default.copyItem(at: source, to: destination)
+        var excluded = URLResourceValues()
+        excluded.isExcludedFromBackup = true
+        var mutableDestination = destination
+        try? mutableDestination.setResourceValues(excluded)
+
+        // The temporary copy is now redundant (unless it's the song currently playing).
+        if !protectedIDs.contains(file.id) {
+            try? FileManager.default.removeItem(at: source)
+        }
+        refreshCachedIDs()
+        refreshOfflineIDs()
+
+        await DriveMetadataStore.shared.ensure(fileID: file.id, at: destination)
+        await LoudnessAnalyzer.ensure(trackID: Track.stableID(for: file.id), url: destination)
+    }
+
+    /// Keeps several songs offline, one at a time. Returns how many failed.
+    func keepOffline(_ files: [DriveFile]) async -> Int {
+        guard offlineProgress == nil else { return 0 }
+        let pending = files.filter { !offlineIDs.contains($0.id) }
+        guard !pending.isEmpty else { return 0 }
+
+        offlineCancelled = false
+        offlineProgress = OfflineProgress(done: 0, total: pending.count)
+        var failures = 0
+        for file in pending {
+            if offlineCancelled { break }
+            do {
+                try await keepOffline(file)
+            } catch {
+                failures += 1
+            }
+            offlineProgress?.done += 1
+        }
+        offlineProgress = nil
+        return failures
+    }
+
+    func cancelOfflineDownloads() {
+        offlineCancelled = true
+    }
+
+    func removeOffline(fileIDs: [String]) {
+        for entry in offlineEntries() where fileIDs.contains(entry.id) {
+            try? FileManager.default.removeItem(at: entry.url)
+        }
+        refreshOfflineIDs()
+    }
+
+    func removeAllOffline() {
+        for entry in offlineEntries() {
+            try? FileManager.default.removeItem(at: entry.url)
+        }
+        refreshOfflineIDs()
     }
 
     // MARK: - Private
@@ -122,9 +218,20 @@ final class DriveCache {
         let date: Date
     }
 
-    private func entries() -> [Entry] {
+    private func entries() -> [Entry] { entries(in: directory) }
+    private func offlineEntries() -> [Entry] { entries(in: offlineDirectory) }
+
+    private func refreshCachedIDs() {
+        cachedIDs = Set(entries().filter { $0.size > 0 }.map(\.id))
+    }
+
+    private func refreshOfflineIDs() {
+        offlineIDs = Set(offlineEntries().filter { $0.size > 0 }.map(\.id))
+    }
+
+    private func entries(in folder: URL) -> [Entry] {
         let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
-        let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
+        let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)) ?? []
         return urls.compactMap { url in
             guard let values = try? url.resourceValues(forKeys: Set(keys)) else { return nil }
             return Entry(url: url,
@@ -134,8 +241,10 @@ final class DriveCache {
         }
     }
 
+    /// Offline copy if there is one, otherwise the temporary cached copy.
     private func cachedURL(forFileID id: String) -> URL? {
-        entries().first { $0.id == id && $0.size > 0 }?.url
+        if let offline = offlineEntries().first(where: { $0.id == id && $0.size > 0 }) { return offline.url }
+        return entries().first { $0.id == id && $0.size > 0 }?.url
     }
 
     private func touch(_ url: URL) {

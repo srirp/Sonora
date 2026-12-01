@@ -34,6 +34,10 @@ final class PlayerViewModel: PlaybackEngineDelegate {
     var isLoadingTrack: Bool = false
     var playbackError: String?
     var isShuffled: Bool = false
+    /// When the sleep timer will stop playback (nil if off or set to the end of the song).
+    private(set) var sleepEndDate: Date?
+    private(set) var sleepAtEndOfSong = false
+    var isSleepTimerActive: Bool { sleepEndDate != nil || sleepAtEndOfSong }
     var repeatMode: RepeatMode = .off
     /// The playlist most recently started from the Playlists screen or Home.
     private(set) var lastPlaylistID: UUID? = UserDefaults.standard.string(forKey: "sonora_last_playlist_id").flatMap(UUID.init)
@@ -53,6 +57,7 @@ final class PlayerViewModel: PlaybackEngineDelegate {
     private var lastStateSave = Date.distantPast
     private var hasRestored = false
     private var lastRecordedID: UUID?
+    private var sleepTask: Task<Void, Never>?
 
     init() {
         engine.delegate = self
@@ -185,6 +190,34 @@ final class PlayerViewModel: PlaybackEngineDelegate {
     func cycleRepeatMode() {
         repeatMode = repeatMode.next
         persistState()
+    }
+
+    // MARK: - Sleep timer
+
+    func startSleepTimer(minutes: Int) {
+        cancelSleepTimer()
+        let seconds = Double(minutes * 60)
+        sleepEndDate = Date().addingTimeInterval(seconds)
+        sleepTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self else { return }
+            await self.engine.fadeOutAndPause()
+            self.sleepEndDate = nil
+            self.sleepTask = nil
+        }
+    }
+
+    /// Stops after the current song finishes instead of moving to the next one.
+    func sleepAfterCurrentSong() {
+        cancelSleepTimer()
+        sleepAtEndOfSong = true
+    }
+
+    func cancelSleepTimer() {
+        sleepTask?.cancel()
+        sleepTask = nil
+        sleepEndDate = nil
+        sleepAtEndOfSong = false
     }
 
     // MARK: - Queue editing
@@ -454,6 +487,11 @@ final class PlayerViewModel: PlaybackEngineDelegate {
     }
 
     func playbackEngineTrackDidFinish() {
+        if sleepAtEndOfSong {
+            sleepAtEndOfSong = false
+            isPlaying = false
+            return
+        }
         switch repeatMode {
         case .one:
             engine.seek(to: 0)

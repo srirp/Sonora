@@ -142,6 +142,30 @@ struct DriveBrowserView: View {
         }
     }
 
+    private func toggleOffline(_ file: DriveFile) {
+        if DriveCache.shared.offlineIDs.contains(file.id) {
+            DriveCache.shared.removeOffline(fileIDs: [file.id])
+        } else {
+            Task {
+                do {
+                    try await DriveCache.shared.keepOffline(file)
+                } catch {
+                    model.errorMessage = "Couldn't keep \(file.name) offline: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func keepFolderOffline() {
+        let files = model.audioFiles
+        Task {
+            let failed = await DriveCache.shared.keepOffline(files)
+            if failed > 0 {
+                model.errorMessage = "\(failed) song(s) couldn't be downloaded. Try again with a better connection."
+            }
+        }
+    }
+
     private func save(_ file: DriveFile) async {
         do {
             try await model.saveToLibrary(file, context: modelContext)
@@ -176,6 +200,22 @@ struct DriveBrowserView: View {
                     Text(count == 1 ? "1 song" : "\(count) songs").tag(count)
                 }
             }
+            Divider()
+            Text("Offline: \(DriveCache.shared.offlineIDs.count) songs, \(offlineSizeText)")
+            if !model.audioFiles.isEmpty {
+                Button { keepFolderOffline() } label: {
+                    Label("Keep This Folder Offline", systemImage: "arrow.down.circle")
+                }
+            }
+            if !DriveCache.shared.offlineIDs.isEmpty {
+                Button(role: .destructive) {
+                    DriveCache.shared.removeAllOffline()
+                    cacheRefresh += 1
+                } label: {
+                    Label("Remove All Offline Songs", systemImage: "trash")
+                }
+            }
+            Divider()
             Button("Clear Cache") {
                 DriveCache.shared.clear()
                 cacheRefresh += 1
@@ -187,6 +227,11 @@ struct DriveBrowserView: View {
         } label: {
             Image(systemName: "person.circle")
         }
+    }
+
+    private var offlineSizeText: String {
+        _ = cacheRefresh
+        return ByteCountFormatter.string(fromByteCount: DriveCache.shared.offlineSizeBytes, countStyle: .file)
     }
 
     private var cacheSizeText: String {
@@ -262,6 +307,18 @@ struct DriveBrowserView: View {
 
     private var driveList: some View {
         List {
+            if let progress = DriveCache.shared.offlineProgress {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Downloading for offline: \(progress.done) of \(progress.total)")
+                            .font(.subheadline)
+                        ProgressView(value: Double(progress.done), total: Double(max(progress.total, 1)))
+                        Button("Cancel", role: .destructive) { DriveCache.shared.cancelOfflineDownloads() }
+                            .font(.caption)
+                    }
+                }
+            }
+
             if !model.folders.isEmpty {
                 Section("Folders") {
                     ForEach(model.folders) { folder in
@@ -275,10 +332,12 @@ struct DriveBrowserView: View {
                     ForEach(Array(model.audioFiles.enumerated()), id: \.element.id) { index, file in
                         AudioFileRow(
                             file: file,
+                            isOffline: DriveCache.shared.offlineIDs.contains(file.id),
                             isCurrent: playerViewModel.currentTrack?.driveFileID == file.id,
                             isLoading: playerViewModel.isLoadingTrack && playerViewModel.currentTrack?.driveFileID == file.id,
                             onTap: { playerViewModel.playDrive(files: model.audioFiles, startIndex: index) },
-                            onSave: { Task { await save(file) } }
+                            onSave: { Task { await save(file) } },
+                            onToggleOffline: { toggleOffline(file) }
                         )
                     }
                 }
@@ -406,10 +465,12 @@ private struct FolderRow: View {
 
 private struct AudioFileRow: View {
     let file: DriveFile
+    let isOffline: Bool
     let isCurrent: Bool
     let isLoading: Bool
     let onTap: () -> Void
     let onSave: () -> Void
+    let onToggleOffline: () -> Void
 
     var body: some View {
         Button(action: onTap) {
@@ -446,6 +507,9 @@ private struct AudioFileRow: View {
                     Image(systemName: "waveform")
                         .font(.title3)
                         .foregroundColor(.accentColor)
+                } else if isOffline {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .foregroundColor(.green)
                 }
             }
             .padding(.vertical, 4)
@@ -458,6 +522,10 @@ private struct AudioFileRow: View {
             .tint(.blue)
         }
         .contextMenu {
+            Button(action: onToggleOffline) {
+                Label(isOffline ? "Remove Offline Copy" : "Keep Offline",
+                      systemImage: isOffline ? "icloud.and.arrow.up" : "arrow.down.circle")
+            }
             Button(action: onSave) {
                 Label("Save to Library", systemImage: "arrow.down.circle")
             }

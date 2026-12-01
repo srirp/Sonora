@@ -40,12 +40,39 @@ struct HomeView: View {
                         }
                     }
 
-                    if !playlists.isEmpty {
+                    let liked = likedSongs
+                    if !playlists.isEmpty || !liked.isEmpty {
                         section("Your Playlists") {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(alignment: .top, spacing: 14) {
+                                    if !liked.isEmpty {
+                                        CollectionTile(
+                                            title: "Liked Songs",
+                                            subtitle: "\(liked.count) songs",
+                                            systemImage: "heart.fill",
+                                            colors: [.pink, .red]
+                                        ) {
+                                            playerViewModel.play(items: liked.map(\.queueItem), startIndex: 0)
+                                        }
+                                        .contextMenu {
+                                            Button {
+                                                playerViewModel.play(
+                                                    items: liked.map(\.queueItem),
+                                                    startIndex: Int.random(in: liked.indices),
+                                                    shuffled: true
+                                                )
+                                            } label: {
+                                                Label("Shuffle", systemImage: "shuffle")
+                                            }
+                                        }
+                                    }
                                     ForEach(playlists) { playlist in
-                                        PlaylistTile(playlist: playlist) {
+                                        CollectionTile(
+                                            title: playlist.name,
+                                            subtitle: "\(playlist.entries.count) songs",
+                                            systemImage: "music.note.list",
+                                            colors: [.accentColor.opacity(0.7), .purple.opacity(0.5)]
+                                        ) {
                                             play(playlist, shuffled: false)
                                         }
                                         .contextMenu {
@@ -193,6 +220,13 @@ struct HomeView: View {
         }
     }
 
+    private var likedSongs: [LibrarySong] {
+        let all = tracks.map { LibrarySong.local($0) } + driveSongs.map { LibrarySong.drive($0) }
+        return all
+            .filter { FavoritesStore.shared.contains($0.favoriteID) }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
     private func shuffleAll() {
         let songs = tracks.map { LibrarySong.local($0) } + driveSongs.map { LibrarySong.drive($0) }
         guard !songs.isEmpty else { return }
@@ -294,27 +328,29 @@ private struct SongTile: View {
     }
 }
 
-private struct PlaylistTile: View {
-    let playlist: Playlist
+private struct CollectionTile: View {
+    let title: String
+    let subtitle: String
+    let systemImage: String
+    let colors: [Color]
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 6) {
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(LinearGradient(colors: [.accentColor.opacity(0.7), .purple.opacity(0.5)],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
                     .frame(width: 130, height: 130)
                     .overlay(
-                        Image(systemName: "music.note.list")
+                        Image(systemName: systemImage)
                             .font(.system(size: 40))
                             .foregroundStyle(.white.opacity(0.9))
                     )
-                Text(playlist.name)
+                Text(title)
                     .font(.subheadline).fontWeight(.medium)
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                Text("\(playlist.entries.count) songs")
+                Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.gray)
             }

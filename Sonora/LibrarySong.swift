@@ -26,6 +26,14 @@ enum LibrarySong: Identifiable {
         }
     }
 
+    /// Matches Track.id of the playable track for this song.
+    var favoriteID: UUID {
+        switch self {
+        case .local(let track): return track.id
+        case .drive(let song): return Track.stableID(for: song.fileID)
+        }
+    }
+
     var album: String {
         switch self {
         case .local(let track): return track.album

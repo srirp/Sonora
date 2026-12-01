@@ -213,6 +213,23 @@ final class PlaybackEngine {
         isPlaying = false
     }
 
+    /// Gently lowers the volume to silence, then pauses (used by the sleep timer).
+    func fadeOutAndPause(duration: TimeInterval = 6) async {
+        let mixer = engine.mainMixerNode
+        let startVolume = mixer.outputVolume
+        let steps = 30
+        for step in 1...steps {
+            try? await Task.sleep(for: .seconds(duration / Double(steps)))
+            if Task.isCancelled {
+                mixer.outputVolume = startVolume
+                return
+            }
+            mixer.outputVolume = startVolume * Float(1 - Double(step) / Double(steps))
+        }
+        pause()
+        mixer.outputVolume = startVolume
+    }
+
     func seek(to time: TimeInterval) {
         guard audioFile != nil else { return }
         let wasPlaying = isPlaying

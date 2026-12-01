@@ -58,7 +58,15 @@ struct LibraryView: View {
                                 Button { songToAdd = song } label: {
                                     Label("Add to Playlist", systemImage: "text.badge.plus")
                                 }
+                                Button { FavoritesStore.shared.toggle(song.favoriteID) } label: {
+                                    if FavoritesStore.shared.contains(song.favoriteID) {
+                                        Label("Remove from Liked Songs", systemImage: "heart.slash")
+                                    } else {
+                                        Label("Add to Liked Songs", systemImage: "heart")
+                                    }
+                                }
                                 if case .drive(let drive) = song {
+                                    offlineButton(for: drive)
                                     Button { save(drive) } label: {
                                         Label("Save to Library", systemImage: "arrow.down.circle")
                                     }
@@ -217,6 +225,29 @@ struct LibraryView: View {
 
     // MARK: - Actions
 
+    @ViewBuilder
+    private func offlineButton(for drive: DriveSong) -> some View {
+        if DriveCache.shared.offlineIDs.contains(drive.fileID) {
+            Button {
+                DriveCache.shared.removeOffline(fileIDs: [drive.fileID])
+            } label: {
+                Label("Remove Offline Copy", systemImage: "icloud.and.arrow.up")
+            }
+        } else {
+            Button {
+                Task {
+                    do {
+                        try await DriveCache.shared.keepOffline(drive.driveFile)
+                    } catch {
+                        show("Download Failed", "Couldn't keep \"\(drive.name)\" offline: \(error.localizedDescription)")
+                    }
+                }
+            } label: {
+                Label("Keep Offline", systemImage: "arrow.down.circle")
+            }
+        }
+    }
+
     private func isCurrent(_ song: LibrarySong) -> Bool {
         guard let current = playerViewModel.currentTrack else { return false }
         switch song {
@@ -291,10 +322,13 @@ struct SongRow: View {
 
                 Spacer()
 
-                if song.isDrive {
-                    Image(systemName: "icloud")
+                if FavoritesStore.shared.contains(song.favoriteID) {
+                    Image(systemName: "heart.fill")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.red)
+                }
+                if case .drive(let drive) = song {
+                    availabilityIcon(for: drive.fileID)
                 }
                 if isCurrent {
                     Image(systemName: "waveform")
@@ -305,6 +339,19 @@ struct SongRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    /// Saved for offline / temporarily downloaded / only in the cloud.
+    @ViewBuilder
+    private func availabilityIcon(for fileID: String) -> some View {
+        let cache = DriveCache.shared
+        if cache.offlineIDs.contains(fileID) {
+            Image(systemName: "arrow.down.circle.fill").font(.caption).foregroundStyle(.green)
+        } else if cache.cachedIDs.contains(fileID) {
+            Image(systemName: "arrow.down.circle").font(.caption).foregroundStyle(.secondary)
+        } else {
+            Image(systemName: "icloud").font(.caption).foregroundStyle(.secondary)
+        }
     }
 
     private var artworkImage: UIImage? {

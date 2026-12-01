@@ -223,6 +223,13 @@ struct SearchView: View {
                                     Button { songToAdd = song } label: {
                                         Label("Add to Playlist", systemImage: "text.badge.plus")
                                     }
+                                    Button { FavoritesStore.shared.toggle(song.favoriteID) } label: {
+                                        if FavoritesStore.shared.contains(song.favoriteID) {
+                                            Label("Remove from Liked Songs", systemImage: "heart.slash")
+                                        } else {
+                                            Label("Add to Liked Songs", systemImage: "heart")
+                                        }
+                                    }
                                 }
                                 .swipeActions(edge: .leading) {
                                     Button { songToAdd = song } label: {

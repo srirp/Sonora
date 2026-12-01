@@ -107,7 +107,12 @@ struct PlayerView: View {
                     .foregroundColor(.white)
 
                     // Shuffle / repeat / queue / equalizer
-                    HStack(spacing: 44) {
+                    HStack(spacing: 30) {
+                        Button(action: { FavoritesStore.shared.toggle(track.id) }) {
+                            let liked = FavoritesStore.shared.contains(track.id)
+                            Image(systemName: liked ? "heart.fill" : "heart")
+                                .foregroundColor(liked ? .red : .gray)
+                        }
                         Button(action: { playerViewModel.setShuffle(!playerViewModel.isShuffled) }) {
                             Image(systemName: "shuffle")
                                 .foregroundColor(playerViewModel.isShuffled ? .accentColor : .gray)
@@ -124,8 +129,30 @@ struct PlayerView: View {
                             Image(systemName: "slider.vertical.3")
                                 .foregroundColor(.gray)
                         }
+                        Menu {
+                            ForEach([15, 30, 45, 60], id: \.self) { minutes in
+                                Button("\(minutes) minutes") { playerViewModel.startSleepTimer(minutes: minutes) }
+                            }
+                            Button("End of this song") { playerViewModel.sleepAfterCurrentSong() }
+                            if playerViewModel.isSleepTimerActive {
+                                Button("Turn Off Timer", role: .destructive) { playerViewModel.cancelSleepTimer() }
+                            }
+                        } label: {
+                            Image(systemName: playerViewModel.isSleepTimerActive ? "moon.zzz.fill" : "moon.zzz")
+                                .foregroundColor(playerViewModel.isSleepTimerActive ? .accentColor : .gray)
+                        }
                     }
                     .font(.title3)
+
+                    if let end = playerViewModel.sleepEndDate {
+                        Text("Sleep timer: \(Text(end, style: .timer))")
+                            .font(.caption)
+                            .foregroundColor(.gray)
+                    } else if playerViewModel.sleepAtEndOfSong {
+                        Text("Sleep timer: stops after this song")
+                            .font(.caption)
+                            .foregroundColor(.gray)
+                    }
 
                     Spacer()
                 }
