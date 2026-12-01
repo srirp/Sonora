@@ -98,8 +98,15 @@ struct PlayerView: View {
                         Button(action: {
                             playerViewModel.togglePlayPause()
                         }) {
-                            Image(systemName: playerViewModel.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                .font(.system(size: 64))
+                            if playerViewModel.isLoadingTrack {
+                                ProgressView()
+                                    .controlSize(.large)
+                                    .tint(.white)
+                                    .frame(width: 64, height: 64)
+                            } else {
+                                Image(systemName: playerViewModel.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                                    .font(.system(size: 64))
+                            }
                         }
 
                         Button(action: {

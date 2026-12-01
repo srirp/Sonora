@@ -44,10 +44,16 @@ struct MiniPlayerView: View {
                     Button(action: {
                         playerViewModel.togglePlayPause()
                     }) {
-                        Image(systemName: playerViewModel.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.title2)
-                            .foregroundColor(.white)
-                            .padding(8)
+                        if playerViewModel.isLoadingTrack {
+                            ProgressView()
+                                .tint(.white)
+                                .padding(8)
+                        } else {
+                            Image(systemName: playerViewModel.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.title2)
+                                .foregroundColor(.white)
+                                .padding(8)
+                        }
                     }
 
                     Button(action: {

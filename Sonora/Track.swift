@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import CryptoKit
 
 @Model
 final class Track {
@@ -36,5 +37,32 @@ final class Track {
         self.isDownloaded = isDownloaded
         self.artworkData = artworkData
         self.dateAdded = dateAdded
+    }
+}
+
+extension Track {
+    /// Drive file ID if this is a (not yet downloaded) Google Drive track.
+    var driveFileID: String? {
+        guard let cloudURL, cloudURL.hasPrefix("drive://") else { return nil }
+        return String(cloudURL.dropFirst("drive://".count))
+    }
+
+    /// Transient (never inserted into SwiftData) track for a Drive file. The ID is derived from
+    /// the Drive file ID, so per-track data such as the loudness cache survives between plays.
+    static func driveTrack(from file: DriveFile) -> Track {
+        let title = (file.name as NSString).deletingPathExtension
+        return Track(
+            id: stableUUID(from: file.id),
+            title: title.isEmpty ? file.name : title,
+            artist: "Google Drive",
+            album: "Google Drive",
+            cloudURL: "drive://\(file.id)"
+        )
+    }
+
+    private static func stableUUID(from string: String) -> UUID {
+        let b = Array(SHA256.hash(data: Data(string.utf8)).prefix(16))
+        return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+                           b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
     }
 }

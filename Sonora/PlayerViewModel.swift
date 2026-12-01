@@ -12,10 +12,18 @@ final class PlayerViewModel: PlaybackEngineDelegate {
     var currentTime: TimeInterval = 0
     var duration: TimeInterval = 0
     var isPlayerPresented: Bool = false
+    /// True while a Drive song is being downloaded before it can start.
+    var isLoadingTrack: Bool = false
+    var playbackError: String?
 
     // Queue management
     private(set) var queue: [Track] = []
     private(set) var currentIndex: Int = -1
+
+    /// Drive files for the current queue, by Drive file ID.
+    private var driveFiles: [String: DriveFile] = [:]
+    private var loadToken = UUID()
+    private var consecutiveFailures = 0
 
     init() {
         engine.delegate = self
@@ -23,14 +31,16 @@ final class PlayerViewModel: PlaybackEngineDelegate {
         engine.onPreviousTrack = { [weak self] in self?.playPrevious() }
     }
 
-    /// Load a queue and start playing at the given index
+    // MARK: - Starting playback
+
+    /// Load a queue of local tracks and start playing at the given index
     func play(tracks: [Track], startIndex: Int = 0) {
-        guard !tracks.isEmpty, startIndex < tracks.count else { return }
+        guard !tracks.isEmpty, tracks.indices.contains(startIndex) else { return }
+        driveFiles = [:]
         queue = tracks
         currentIndex = startIndex
-        let track = tracks[startIndex]
-        currentTrack = track
-        engine.load(track: track, autoPlay: true)
+        consecutiveFailures = 0
+        startCurrent()
     }
 
     /// Play a single track (creates a queue of 1)
@@ -38,25 +48,31 @@ final class PlayerViewModel: PlaybackEngineDelegate {
         play(tracks: [track], startIndex: 0)
     }
 
-    /// Play next track in queue
+    /// Queue a whole Drive folder and start at `startIndex`. Songs download just before they play;
+    /// the next one is prefetched so the queue plays hands-free.
+    func playDrive(files: [DriveFile], startIndex: Int) {
+        guard files.indices.contains(startIndex) else { return }
+        driveFiles = Dictionary(files.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        queue = files.map { Track.driveTrack(from: $0) }
+        currentIndex = startIndex
+        consecutiveFailures = 0
+        startCurrent()
+    }
+
     func playNext() {
         guard !queue.isEmpty, currentIndex < queue.count - 1 else { return }
         currentIndex += 1
-        let track = queue[currentIndex]
-        currentTrack = track
-        engine.load(track: track, autoPlay: true)
+        startCurrent()
     }
 
-    /// Play previous track in queue
     func playPrevious() {
         guard !queue.isEmpty, currentIndex > 0 else { return }
         currentIndex -= 1
-        let track = queue[currentIndex]
-        currentTrack = track
-        engine.load(track: track, autoPlay: true)
+        startCurrent()
     }
 
     func togglePlayPause() {
+        guard !isLoadingTrack else { return }
         if isPlaying {
             engine.pause()
         } else {
@@ -68,7 +84,82 @@ final class PlayerViewModel: PlaybackEngineDelegate {
         engine.seek(to: time)
     }
 
-    // PlaybackEngineDelegate
+    var canPlayNext: Bool {
+        currentIndex < queue.count - 1
+    }
+
+    var canPlayPrevious: Bool {
+        currentIndex > 0
+    }
+
+    // MARK: - Current track
+
+    private func startCurrent() {
+        let track = queue[currentIndex]
+        currentTrack = track
+        currentTime = 0
+        duration = track.duration
+        updateProtectedAndPrefetch()
+
+        guard let fileID = track.driveFileID else {
+            loadToken = UUID()
+            isLoadingTrack = false
+            engine.load(track: track, autoPlay: true)
+            return
+        }
+
+        guard let file = driveFiles[fileID] else {
+            handleLoadFailure("Song is no longer in the queue.")
+            return
+        }
+
+        // Stop the previous song while this one downloads.
+        if engine.isPlaying { engine.pause() }
+        isLoadingTrack = true
+        let token = UUID()
+        loadToken = token
+
+        Task { [weak self] in
+            do {
+                let url = try await DriveCache.shared.localURL(for: file)
+                guard let self, self.loadToken == token else { return }
+                track.localFileURL = url.absoluteString
+                self.isLoadingTrack = false
+                self.consecutiveFailures = 0
+                self.engine.load(track: track, autoPlay: true)
+            } catch {
+                guard let self, self.loadToken == token else { return }
+                self.handleLoadFailure(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Skip a song that can't be loaded, but stop (and tell the user) after repeated failures,
+    /// e.g. when offline, instead of racing through the whole queue.
+    private func handleLoadFailure(_ message: String) {
+        print("DEBUG PlayerViewModel: failed to load track: \(message)")
+        isLoadingTrack = false
+        consecutiveFailures += 1
+        if consecutiveFailures < 3, canPlayNext {
+            playNext()
+        } else {
+            isPlaying = false
+            playbackError = message
+        }
+    }
+
+    private func updateProtectedAndPrefetch() {
+        var protected: Set<String> = []
+        if let id = queue[currentIndex].driveFileID { protected.insert(id) }
+        if currentIndex + 1 < queue.count, let nextID = queue[currentIndex + 1].driveFileID {
+            protected.insert(nextID)
+            if let file = driveFiles[nextID] { DriveCache.shared.prefetch(file) }
+        }
+        DriveCache.shared.protectedIDs = protected
+    }
+
+    // MARK: - PlaybackEngineDelegate
+
     func playbackEngineStateDidChange(isPlaying: Bool) {
         self.isPlaying = isPlaying
     }
@@ -85,34 +176,5 @@ final class PlayerViewModel: PlaybackEngineDelegate {
         } else {
             self.isPlaying = false
         }
-    }
-
-    var canPlayNext: Bool {
-        currentIndex < queue.count - 1
-    }
-
-    var canPlayPrevious: Bool {
-        currentIndex > 0
-    }
-
-    /// Play audio from a pre-downloaded local file URL (streaming from Google Drive)
-    /// The URL is a file:// URL pointing to a downloaded file in the app's sandbox
-    /// We set it as both localFileURL (primary) and cloudURL for consistency
-    func playFromCloud(url: URL, trackName: String) async {
-        let track = Track(
-            title: trackName,
-            artist: "Cloud",
-            album: "Google Drive",
-            localFileURL: url.absoluteString,
-            cloudURL: url.absoluteString,
-            isDownloaded: true
-        )
-
-        // Single-item queue so next/previous state stays consistent.
-        queue = [track]
-        currentIndex = 0
-        currentTrack = track
-        isPlayerPresented = true
-        engine.load(track: track, autoPlay: true)
     }
 }

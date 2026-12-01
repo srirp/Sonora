@@ -2,7 +2,43 @@ import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
 
+/// Host for the on-device Library and Google Drive, switched by a segmented control.
 struct LibraryView: View {
+    enum Source: String, CaseIterable, Identifiable {
+        case device = "On Device"
+        case drive = "Drive"
+        var id: String { rawValue }
+    }
+
+    var playerViewModel: PlayerViewModel
+
+    @State private var source: Source = .device
+    @State private var driveModel = DriveBrowserModel()
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("Source", selection: $source) {
+                    ForEach(Source.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+
+                switch source {
+                case .device:
+                    OnDeviceView(playerViewModel: playerViewModel)
+                case .drive:
+                    DriveBrowserView(model: driveModel, playerViewModel: playerViewModel)
+                }
+            }
+            .navigationTitle("Library")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
+
+private struct OnDeviceView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Track.title) private var tracks: [Track]
 
@@ -12,8 +48,7 @@ struct LibraryView: View {
     @State private var importError: String?
 
     var body: some View {
-        NavigationStack {
-            Group {
+        Group {
                 if tracks.isEmpty {
                     ContentUnavailableView {
                         Label("No Music Yet", systemImage: "music.note.list")
@@ -36,7 +71,6 @@ struct LibraryView: View {
                     }
                 }
             }
-            .navigationTitle("Library")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -63,7 +97,6 @@ struct LibraryView: View {
             } message: {
                 Text(importError ?? "")
             }
-        }
     }
 
     private func handleImport(_ result: Result<[URL], Error>) {

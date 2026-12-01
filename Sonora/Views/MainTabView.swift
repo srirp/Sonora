@@ -16,16 +16,19 @@ struct MainTabView: View {
                     .tabItem {
                         Label("Library", systemImage: "music.note.house.fill")
                     }
-
-                CloudView(playerViewModel: playerViewModel)
-                    .tabItem {
-                        Label("Cloud", systemImage: "cloud.fill")
-                    }
             }
 
             MiniPlayerView(playerViewModel: playerViewModel)
         }
         .preferredColorScheme(.dark)
+        .alert("Playback Error", isPresented: Binding(
+            get: { playerViewModel.playbackError != nil },
+            set: { if !$0 { playerViewModel.playbackError = nil } }
+        )) {
+            Button("OK", role: .cancel) { playerViewModel.playbackError = nil }
+        } message: {
+            Text(playerViewModel.playbackError ?? "")
+        }
         .fullScreenCover(isPresented: $playerViewModel.isPlayerPresented) {
             PlayerView(playerViewModel: playerViewModel)
         }
