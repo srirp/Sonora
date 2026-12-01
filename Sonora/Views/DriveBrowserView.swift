@@ -54,6 +54,12 @@ final class DriveBrowserModel {
         Task { await loadContent() }
     }
 
+    func navigateToRoot() {
+        guard !folderStack.isEmpty else { return }
+        folderStack = []
+        Task { await loadContent() }
+    }
+
     func navigate(toDepth index: Int) {
         folderStack = Array(folderStack.prefix(index + 1))
         Task { await loadContent() }
@@ -237,9 +243,14 @@ struct DriveBrowserView: View {
     // MARK: - Drive content
 
     private var driveContent: some View {
-        List {
-            breadcrumbRow
+        VStack(spacing: 0) {
+            breadcrumbBar
+            driveList
+        }
+    }
 
+    private var driveList: some View {
+        List {
             if !model.folders.isEmpty {
                 Section("Folders") {
                     ForEach(model.folders) { folder in
@@ -280,36 +291,48 @@ struct DriveBrowserView: View {
         }
     }
 
+    /// Back button plus tappable path (My Drive > Folder > Subfolder), with full-size tap targets.
     @ViewBuilder
-    private var breadcrumbRow: some View {
+    private var breadcrumbBar: some View {
         if !model.folderStack.isEmpty {
-            HStack(spacing: 4) {
+            HStack(spacing: 0) {
                 Button(action: { model.navigateUp() }) {
-                    Image(systemName: "chevron.left")
-                        .font(.caption)
-                        .foregroundColor(.blue)
+                    Label("Back", systemImage: "chevron.left")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
 
-                ForEach(Array(model.folderStack.enumerated()), id: \.element.id) { index, folder in
-                    let isLast = index == model.folderStack.count - 1
-                    Button(folder.name) { model.navigate(toDepth: index) }
-                        .buttonStyle(.plain)
-                        .font(.caption)
-                        .foregroundColor(isLast ? .primary : .blue)
-                        .disabled(isLast)
-                    if !isLast {
-                        Image(systemName: "chevron.right")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 2) {
+                        crumb("My Drive", isLast: false) { model.navigateToRoot() }
+                        ForEach(Array(model.folderStack.enumerated()), id: \.element.id) { index, folder in
+                            let isLast = index == model.folderStack.count - 1
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                            crumb(folder.name, isLast: isLast) { model.navigate(toDepth: index) }
+                        }
                     }
                 }
-                Spacer()
             }
-            .padding(.vertical, 4)
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
+            .background(Color(.secondarySystemBackground))
         }
+    }
+
+    private func crumb(_ title: String, isLast: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline)
+                .foregroundColor(isLast ? .primary : .accentColor)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isLast)
     }
 }
 
