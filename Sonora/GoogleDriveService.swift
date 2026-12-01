@@ -15,6 +15,30 @@ struct DriveFile: Identifiable, Codable {
     let parents: [String]?
     let thumbnailLink: String?
 
+    enum CodingKeys: String, CodingKey {
+        case id, name, mimeType, size, parents, thumbnailLink
+        case modifiedDate = "modifiedTime"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        mimeType = try c.decode(String.self, forKey: .mimeType)
+        size = try c.decodeIfPresent(String.self, forKey: .size)
+        parents = try c.decodeIfPresent([String].self, forKey: .parents)
+        thumbnailLink = try c.decodeIfPresent(String.self, forKey: .thumbnailLink)
+        // Drive returns RFC 3339 with fractional seconds (e.g. 2024-01-02T03:04:05.000Z).
+        // A bad date should never fail the whole list, so fall back to nil.
+        if let raw = try c.decodeIfPresent(String.self, forKey: .modifiedDate) {
+            let withFraction = ISO8601DateFormatter()
+            withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            modifiedDate = withFraction.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
+        } else {
+            modifiedDate = nil
+        }
+    }
+
     /// Computed property to check if this is an audio file
     var isAudio: Bool {
         let audioMimeTypes = [
