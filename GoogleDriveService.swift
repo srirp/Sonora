@@ -334,44 +334,34 @@ final class GoogleDriveService {
         return destinationURL
     }
 
-    /// Get download URL for a file (returns direct download link - for download path only)
-    func getDownloadURL(for fileID: String) async throws -> URL {
-        let token = try await authManager.getValidAccessToken()
-
-        // For Google Drive files, we need to use the alt=media parameter
-        let url = URL(string: "\(baseURL)/files/\(fileID)?alt=media")!
-
-        var request = URLRequest(url: url)
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-
-        // For large files, Google may return a redirect. We'll follow it.
-        let (_, response) = try await URLSession.shared.data(for: request)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw DriveError.invalidResponse
-        }
-
-        // If it's a redirect, get the Location header
-        if (300...399).contains(httpResponse.statusCode),
-           let location = httpResponse.allHeaderFields["Location"] as? String,
-           let redirectURL = URL(string: location) {
-            return redirectURL
-        }
-
-        // For small files, Google Drive returns the file directly with status 200
-        // In this case, use the original URL
-        return url
-    }
-
     /// Download a file to local storage and import into SONORA
     func downloadAndImport(file: DriveFile, into context: ModelContext) async throws -> Track {
         print("DEBUG downloadAndImport: starting download for file \(file.id) - \(file.name)")
-        let downloadURL = try await getDownloadURL(for: file.id)
-        print("DEBUG downloadAndImport: got download URL: \(downloadURL)")
+        let token = try await authManager.getValidAccessToken()
+        guard let url = URL(string: "\(baseURL)/files/\(file.id)?alt=media") else {
+            throw DriveError.invalidResponse
+        }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
-        // Download the file
-        let (tempURL, _) = try await URLSession.shared.download(from: downloadURL)
-        print("DEBUG downloadAndImport: downloaded to temp URL: \(tempURL)")
+        // URLSession keeps the Authorization header on same-host redirects and handles Google's redirects itself.
+        let (downloaded, response) = try await URLSession.shared.download(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            try? FileManager.default.removeItem(at: downloaded)
+            throw DriveError.invalidResponse
+        }
+        guard http.statusCode == 200 else {
+            try? FileManager.default.removeItem(at: downloaded)
+            throw http.statusCode == 401 ? DriveError.unauthorized
+                : DriveError.streamingFailed("Server returned status \(http.statusCode)")
+        }
+
+        // The temp file has a .tmp extension; give it the real name so the importer picks the right type.
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let tempURL = tempDir.appendingPathComponent(file.name.replacingOccurrences(of: "/", with: "_"))
+        try FileManager.default.moveItem(at: downloaded, to: tempURL)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
 
         // Import using existing MusicImportService
         let (tracks, errors) = await MusicImportService.shared.importTracks(from: [tempURL], into: context)

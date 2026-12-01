@@ -97,39 +97,20 @@ final class PlayerViewModel: PlaybackEngineDelegate {
     /// The URL is a file:// URL pointing to a downloaded file in the app's sandbox
     /// We set it as both localFileURL (primary) and cloudURL for consistency
     func playFromCloud(url: URL, trackName: String) async {
-        print("DEBUG PlayerViewModel.playFromCloud: Creating track for streaming from \(url)")
-        print("DEBUG PlayerViewModel.playFromCloud: URL absoluteString: \(url.absoluteString)")
-
         let track = Track(
             title: trackName,
             artist: "Cloud",
             album: "Google Drive",
-            duration: 0,
-            localFileURL: url.absoluteString,  // Set localFileURL as primary since it's a local file
-            cloudURL: url.absoluteString,       // Also set cloudURL for visibility
-            isDownloaded: true,                 // Mark as downloaded since file is local
-            artworkData: nil
+            localFileURL: url.absoluteString,
+            cloudURL: url.absoluteString,
+            isDownloaded: true
         )
 
-        // Check if file exists before setting up player
-        if let path = url.path {
-            let fileExists = FileManager.default.fileExists(atPath: path)
-            print("DEBUG PlayerViewModel.playFromCloud: File exists at \(path): \(fileExists)")
-
-            if !fileExists {
-                print("DEBUG PlayerViewModel.playFromCloud: ERROR - File does not exist!")
-                // We still proceed to trigger the error handling, but log the issue
-            }
-
-            if let attrs = try? FileManager.default.attributesOfItem(atPath: path) {
-                print("DEBUG PlayerViewModel.playFromCloud: File size: \(attrs[.size] ?? "unknown") bytes")
-            }
-        }
-
+        // Single-item queue so next/previous state stays consistent.
+        queue = [track]
+        currentIndex = 0
         currentTrack = track
         isPlayerPresented = true
-
-        // Load with autoPlay - the engine handles waiting for ready state internally
         engine.load(track: track, autoPlay: true)
     }
 }

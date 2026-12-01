@@ -15,7 +15,7 @@ final class PlaybackEngine {
     private var player: AVPlayer?
     private var timeObserverToken: Any?
     private var readinessContinuation: CheckedContinuation<Void, Error>?
-    private var hasActiveContinuation = false
+    private var readinessTimeoutTask: Task<Void, Never>?
     private var statusObservation: NSKeyValueObservation?
     private var playerItem: AVPlayerItem?
 
@@ -40,7 +40,7 @@ final class PlaybackEngine {
         guard let urlString = track.localFileURL ?? track.cloudURL,
               let url = URL(string: urlString) else {
             print("DEBUG PlaybackEngine: Invalid track URL")
-            delegate?.playbackEngineTrackDidFinish()
+            isPlaying = false
             return
         }
 
@@ -65,19 +65,23 @@ final class PlaybackEngine {
             guard FileManager.default.fileExists(atPath: filePath) else {
                 print("DEBUG PlaybackEngine: ERROR - File does not exist at \(filePath)")
                 let fileError = NSError(domain: "PlaybackError", code: 1001, userInfo: [NSLocalizedDescriptionKey: "File does not exist at path \(filePath)"])
-                delegate?.playbackEngineTrackDidFinish()
-                self.readinessContinuation?.resume(throwing: fileError)
+                print("DEBUG PlaybackEngine: \(fileError.localizedDescription)")
+                cleanupObservers()
+                player?.pause()
+                isPlaying = false
                 return
             }
         }
 
         cleanupObservers()
 
-        self.playerItem = AVPlayerItem(url: url)
-        self.player = AVPlayer(playerItem: self.playerItem)
+        let newItem = AVPlayerItem(url: url)
+        self.playerItem = newItem
+        self.player = AVPlayer(playerItem: newItem)
 
         // Set up status observation on the player item
-        self.statusObservation = playerItem.observe(\.status) { [weak self] item, _ in
+        self.statusObservation = newItem.observe(\.status) { [weak self] item, _ in
+            MainActor.assumeIsolated {
             guard let self = self else { return }
             print("DEBUG PlaybackEngine: Player item status changed to: \(item.status.rawValue)")
             switch item.status {
@@ -90,24 +94,19 @@ final class PlaybackEngine {
                 } else {
                     print("DEBUG PlaybackEngine: Duration is NaN")
                 }
-                // Resume the load continuation if it was waiting
-                self.readinessContinuation?.resume()
-                self.readinessContinuation = nil
-                self.hasActiveContinuation = false
+                self.finishReadiness(.success(()))
             case .failed:
                 print("DEBUG PlaybackEngine: Player item failed!")
                 if let error = item.error {
                     print("DEBUG PlaybackEngine: Player item error: \(error)")
                     print("DEBUG PlaybackEngine: Error: \(error.localizedDescription)")
                 }
-                // Resume with error
-                self.readinessContinuation?.resume(throwing: item.error ?? PlaybackError.unknown)
-                self.readinessContinuation = nil
-                self.hasActiveContinuation = false
+                self.finishReadiness(.failure(item.error ?? PlaybackError.unknown))
             case .unknown:
                 print("DEBUG PlaybackEngine: Player item status is unknown")
             @unknown default:
                 print("DEBUG PlaybackEngine: Unknown player item status")
+            }
             }
         }
 
@@ -116,14 +115,14 @@ final class PlaybackEngine {
             self,
             selector: #selector(itemDidPlayToEnd),
             name: .AVPlayerItemDidPlayToEndTime,
-            object: playerItem
+            object: newItem
         )
 
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(itemFailed(_:)),
             name: .AVPlayerItemFailedToPlayToEndTime,
-            object: playerItem
+            object: newItem
         )
 
         setupTimeObserver()
@@ -138,6 +137,10 @@ final class PlaybackEngine {
                     play()
                 } catch {
                     print("DEBUG PlaybackEngine: Failed to load player: \(error)")
+                    // A cancelled wait means a newer load replaced this one; don't touch state.
+                    if (error as? PlaybackError) != .invalidPlayer {
+                        self.isPlaying = false
+                    }
                 }
             }
         }
@@ -152,39 +155,39 @@ final class PlaybackEngine {
 
         print("DEBUG PlaybackEngine: Waiting for player to be ready...")
 
-        // Wait for ready state. We check status *inside* the continuation block,
-        // right after storing the continuation, to close a race window where the
-        // item becomes ready between our pre-check and storing the continuation.
-        // If we stored the continuation after the status already changed, KVO would
-        // fire and find readinessContinuation == nil, leaving us waiting forever.
+        // Status is checked inside the continuation block, right after storing it,
+        // so a KVO callback can't fire in between and find no continuation.
         return try await withCheckedThrowingContinuation { continuation in
             self.readinessContinuation = continuation
-            self.hasActiveContinuation = true
 
-            // Create timeout task
-            let timeoutTask = Task {
-                try await Task.sleep(for: .seconds(15))
-                if self.hasActiveContinuation {
-                    print("DEBUG PlaybackEngine: waitForReady timed out")
-                    continuation.resume(throwing: PlaybackError.timeout)
-                    self.readinessContinuation = nil
-                    self.hasActiveContinuation = false
-                }
+            if playerItem.status == .readyToPlay {
+                self.finishReadiness(.success(()))
+                return
+            }
+            if playerItem.status == .failed {
+                self.finishReadiness(.failure(playerItem.error ?? PlaybackError.unknown))
+                return
             }
 
-            // Double-check: item may already be ready by now
-            if playerItem.status == .readyToPlay {
-                print("DEBUG PlaybackEngine: Player already ready (checked inside continuation)")
-                timeoutTask.cancel()
-                continuation.resume()
-                self.readinessContinuation = nil
-                self.hasActiveContinuation = false
-                return
+            self.readinessTimeoutTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(15))
+                guard !Task.isCancelled else { return }
+                print("DEBUG PlaybackEngine: waitForReady timed out")
+                self?.finishReadiness(.failure(PlaybackError.timeout))
             }
         }
     }
 
-    enum PlaybackError: LocalizedError {
+    /// Resolves the pending readiness continuation exactly once and stops its timeout.
+    private func finishReadiness(_ result: Result<Void, Error>) {
+        readinessTimeoutTask?.cancel()
+        readinessTimeoutTask = nil
+        guard let continuation = readinessContinuation else { return }
+        readinessContinuation = nil
+        continuation.resume(with: result)
+    }
+
+    enum PlaybackError: LocalizedError, Equatable {
         case invalidPlayer
         case timeout
         case unknown
@@ -238,7 +241,7 @@ final class PlaybackEngine {
         if let item = notification.object as? AVPlayerItem {
             let error = item.error ?? NSError(domain: "PlaybackError", code: -1, userInfo: [NSLocalizedDescriptionKey: "Unknown playback failure"])
             print("DEBUG PlaybackEngine: item failed to play: \(error.localizedDescription)")
-            delegate?.playbackEngineTrackDidFinish()
+            isPlaying = false
         }
     }
 
@@ -256,15 +259,11 @@ final class PlaybackEngine {
         }
 
         // Remove notification observers
-        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
-        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemFailedToPlayToEndTime, object: nil)
+        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: playerItem)
+        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemFailedToPlayToEndTime, object: playerItem)
 
-        // Cancel any pending read continuation
-        if hasActiveContinuation {
-            readinessContinuation?.resume(throwing: PlaybackError.invalidPlayer)
-            readinessContinuation = nil
-            hasActiveContinuation = false
-        }
+        // Cancel any pending readiness wait
+        finishReadiness(.failure(PlaybackError.invalidPlayer))
     }
 
     deinit {
