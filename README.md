@@ -41,7 +41,7 @@ Edit `Config/Local.xcconfig`:
 - `GOOGLE_CLIENT_ID_PREFIX`: your Client ID **without** the `.apps.googleusercontent.com` ending.
 - Leave `DEVELOPMENT_TEAM` empty.
 
-`Local.xcconfig` is ignored by git, so your settings never get committed.
+`Local.xcconfig` is required (the shared defaults are placeholders) and is ignored by git, so your settings never get committed.
 
 ### 4. Sign and run
 1. In Xcode: select the **Sonora** target → **Signing & Capabilities** → choose your **Personal Team**. (Xcode edits the project file for this; don't commit that change.)

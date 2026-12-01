@@ -63,7 +63,7 @@ final class GoogleDriveAuthManager {
 
     /// False when the build has no Google client ID (see README, "Run Sonora on your own iPhone").
     var isConfigured: Bool {
-        !clientID.isEmpty && !clientID.contains("$(") && !clientID.hasPrefix("123456789012")
+        !clientID.isEmpty && !clientID.contains("$(") && !clientID.contains("YOUR_") && !clientID.hasPrefix("123456789012")
     }
 
     private let scopes = [
