@@ -128,7 +128,7 @@ final class GoogleDriveService {
 
         components.queryItems = [
             URLQueryItem(name: "q", value: query),
-            URLQueryItem(name: "fields", value: "files(id,name,parents)"),
+            URLQueryItem(name: "fields", value: "files(id,name,mimeType,parents)"),
             URLQueryItem(name: "orderBy", value: "name"),
             URLQueryItem(name: "pageSize", value: "100")
         ]
