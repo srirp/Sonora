@@ -66,8 +66,11 @@ final class PlaybackEngine {
         setupRemoteCommandCenter()
         observeAudioSession()
 
-        let settings = EqualizerSettings.shared
-        settings.onChange = { [weak self] in self?.applyEQ() }
+        // Notification (not a single callback) because SwiftUI may construct throwaway
+        // PlayerViewModel/PlaybackEngine instances; a single callback would point at the wrong one.
+        NotificationCenter.default.addObserver(forName: EqualizerSettings.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyEQ() }
+        }
         applyEQ()
     }
 
@@ -127,6 +130,7 @@ final class PlaybackEngine {
     func play() {
         guard audioFile != nil else { return }
         try? AVAudioSession.sharedInstance().setActive(true)
+        applyEQ()
 
         do {
             if !engine.isRunning {

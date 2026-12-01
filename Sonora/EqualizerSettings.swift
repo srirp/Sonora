@@ -44,8 +44,8 @@ final class EqualizerSettings {
     var treble: Float
     var preamp: Float
 
-    /// Called after every change so the playback engine can re-apply settings.
-    @ObservationIgnored var onChange: (() -> Void)?
+    /// Posted after every change so playback engines can re-apply settings.
+    nonisolated static let didChangeNotification = Notification.Name("SonoraEqualizerSettingsDidChange")
 
     private struct Stored: Codable {
         var isEnabled: Bool
@@ -144,6 +144,6 @@ final class EqualizerSettings {
         if let data = try? JSONEncoder().encode(stored) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
         }
-        onChange?()
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
     }
 }
