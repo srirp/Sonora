@@ -3,6 +3,8 @@ import SwiftUI
 struct EqualizerView: View {
     @State private var settings = EqualizerSettings.shared
     @Environment(\.dismiss) private var dismiss
+    /// Freezes page scrolling while a band is being dragged so vertical drags don't scroll the page.
+    @State private var isAdjustingBand = false
 
     private static let labels = ["32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
 
@@ -74,6 +76,7 @@ struct EqualizerView: View {
                 }
                 .padding(20)
             }
+            .scrollDisabled(isAdjustingBand)
             .background(Color.black.ignoresSafeArea())
             .foregroundColor(.white)
             .navigationTitle("Equalizer")
@@ -111,14 +114,12 @@ struct EqualizerView: View {
                 .foregroundColor(.gray)
                 .monospacedDigit()
 
-            Slider(
-                value: Binding(get: { Double(gain) }, set: { settings.setBand(index, gain: Float($0)) }),
-                in: Double(EqualizerSettings.gainRange.lowerBound)...Double(EqualizerSettings.gainRange.upperBound),
-                step: 0.5
+            VerticalBandSlider(
+                value: Binding(get: { gain }, set: { settings.setBand(index, gain: $0) }),
+                range: EqualizerSettings.gainRange,
+                onDragging: { isAdjustingBand = $0 }
             )
-            .frame(width: 140)
-            .rotationEffect(.degrees(-90))
-            .frame(width: 28, height: 140)
+            .frame(width: 32, height: 160)
 
             Text(Self.labels[index])
                 .font(.system(size: 10))
@@ -130,5 +131,61 @@ struct EqualizerView: View {
     private func format(_ value: Float, short: Bool = false) -> String {
         if short { return String(format: "%+.0f", value) }
         return String(format: "%+.1f dB", value)
+    }
+}
+
+
+/// Vertical slider driven by a zero-distance drag, so it grabs the touch immediately
+/// instead of competing with the surrounding ScrollView.
+private struct VerticalBandSlider: View {
+    @Binding var value: Float
+    let range: ClosedRange<Float>
+    let onDragging: (Bool) -> Void
+
+    private let thumbSize: CGFloat = 20
+
+    var body: some View {
+        GeometryReader { geo in
+            let height = geo.size.height
+            let usable = height - thumbSize
+            let span = range.upperBound - range.lowerBound
+            let fraction = CGFloat((value - range.lowerBound) / span)
+            let thumbCenterY = thumbSize / 2 + (1 - fraction) * usable
+            let zeroY = thumbSize / 2 + (1 - CGFloat((0 - range.lowerBound) / span)) * usable
+
+            ZStack(alignment: .topLeading) {
+                Capsule()
+                    .fill(Color.gray.opacity(0.35))
+                    .frame(width: 4, height: usable)
+                    .position(x: geo.size.width / 2, y: height / 2)
+
+                Capsule()
+                    .fill(Color.accentColor)
+                    .frame(width: 4, height: abs(thumbCenterY - zeroY))
+                    .position(x: geo.size.width / 2, y: (thumbCenterY + zeroY) / 2)
+
+                Rectangle()
+                    .fill(Color.gray.opacity(0.7))
+                    .frame(width: 12, height: 1)
+                    .position(x: geo.size.width / 2, y: zeroY)
+
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: thumbSize, height: thumbSize)
+                    .position(x: geo.size.width / 2, y: thumbCenterY)
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        onDragging(true)
+                        let y = min(max(drag.location.y - thumbSize / 2, 0), usable)
+                        let newFraction = 1 - Float(y / usable)
+                        let raw = range.lowerBound + newFraction * span
+                        value = (raw * 2).rounded() / 2 // 0.5 dB steps
+                    }
+                    .onEnded { _ in onDragging(false) }
+            )
+        }
     }
 }
