@@ -7,13 +7,21 @@ struct MiniPlayerView: View {
         if let track = playerViewModel.currentTrack {
             HStack(spacing: 12) {
                 // Album Art
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(Color.gray.opacity(0.3))
-                    .frame(width: 44, height: 44)
-                    .overlay(
-                        Image(systemName: "music.note")
-                            .foregroundColor(.white)
-                    )
+                if let data = track.artworkData, let image = UIImage(data: data) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 44, height: 44)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                } else {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color.gray.opacity(0.3))
+                        .frame(width: 44, height: 44)
+                        .overlay(
+                            Image(systemName: "music.note")
+                                .foregroundColor(.white)
+                        )
+                }
 
                 // Track Info
                 VStack(alignment: .leading, spacing: 2) {

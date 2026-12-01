@@ -54,6 +54,12 @@ struct LibraryView: View {
                             }
                             .swipeActions(edge: .trailing) { trailingAction(for: song) }
                             .contextMenu {
+                                Button { playerViewModel.queueNext(song.queueItem) } label: {
+                                    Label("Play Next", systemImage: "text.insert")
+                                }
+                                Button { playerViewModel.queueLast(song.queueItem) } label: {
+                                    Label("Add to Queue", systemImage: "text.append")
+                                }
                                 Button { songToAdd = song } label: {
                                     Label("Add to Playlist", systemImage: "text.badge.plus")
                                 }
@@ -306,9 +312,18 @@ private struct SongRow: View {
         .buttonStyle(.plain)
     }
 
+    private var artworkImage: UIImage? {
+        switch song {
+        case .local(let track):
+            return track.artworkData.flatMap { UIImage(data: $0) }
+        case .drive(let drive):
+            return DriveMetadataStore.shared.artworkImage(for: drive.fileID)
+        }
+    }
+
     @ViewBuilder
     private var artwork: some View {
-        if case .local(let track) = song, let data = track.artworkData, let image = UIImage(data: data) {
+        if let image = artworkImage {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFill()

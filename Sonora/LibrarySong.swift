@@ -15,14 +15,14 @@ enum LibrarySong: Identifiable {
     var title: String {
         switch self {
         case .local(let track): return track.title
-        case .drive(let song): return song.title
+        case .drive(let song): return DriveMetadataStore.shared.metadata(for: song.fileID)?.title ?? song.title
         }
     }
 
     var artist: String {
         switch self {
         case .local(let track): return track.artist
-        case .drive: return "Google Drive"
+        case .drive(let song): return DriveMetadataStore.shared.metadata(for: song.fileID)?.artist ?? "Google Drive"
         }
     }
 

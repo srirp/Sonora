@@ -80,9 +80,15 @@ final class DriveCache {
         prefetchTask = Task {
             for file in pending {
                 if Task.isCancelled { break }
-                _ = try? await localURL(for: file)
+                if let url = try? await localURL(for: file) {
+                    await DriveMetadataStore.shared.ensure(fileID: file.id, at: url)
+                }
             }
         }
+    }
+
+    func isCached(fileID: String) -> Bool {
+        cachedURL(forFileID: fileID) != nil
     }
 
     var sizeBytes: Int64 {

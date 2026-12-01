@@ -8,6 +8,18 @@ struct QueueItem {
     let file: DriveFile?
 }
 
+enum RepeatMode: String {
+    case off, all, one
+
+    var next: RepeatMode {
+        switch self {
+        case .off: return .all
+        case .all: return .one
+        case .one: return .off
+        }
+    }
+}
+
 @Observable
 @MainActor
 final class PlayerViewModel: PlaybackEngineDelegate {
@@ -22,6 +34,7 @@ final class PlayerViewModel: PlaybackEngineDelegate {
     var isLoadingTrack: Bool = false
     var playbackError: String?
     var isShuffled: Bool = false
+    var repeatMode: RepeatMode = .off
 
     // Queue management
     private(set) var queue: [Track] = []
@@ -33,6 +46,10 @@ final class PlayerViewModel: PlaybackEngineDelegate {
     private var originalQueue: [Track] = []
     private var loadToken = UUID()
     private var consecutiveFailures = 0
+    /// Set after restoring a Drive song that isn't downloaded yet: it loads (and seeks) on first play.
+    private var pendingResume: TimeInterval?
+    private var lastStateSave = Date.distantPast
+    private var hasRestored = false
 
     init() {
         engine.delegate = self
@@ -64,6 +81,7 @@ final class PlayerViewModel: PlaybackEngineDelegate {
         }
         isShuffled = shuffled
         consecutiveFailures = 0
+        persistQueue()
         startCurrent()
     }
 
@@ -83,39 +101,35 @@ final class PlayerViewModel: PlaybackEngineDelegate {
         play(items: files.map { QueueItem(track: .driveTrack(from: $0), file: $0) }, startIndex: startIndex)
     }
 
-    /// Turns shuffle on (randomizes what's still to come) or off (restores the original order).
-    func setShuffle(_ on: Bool) {
-        guard on != isShuffled else { return }
-        isShuffled = on
-        guard !queue.isEmpty, currentIndex >= 0, currentIndex < queue.count else { return }
-
-        let current = queue[currentIndex]
-        if on {
-            let played = Array(queue[...currentIndex])
-            let upcoming = Array(queue[(currentIndex + 1)...]).shuffled()
-            queue = played + upcoming
-        } else {
-            queue = originalQueue
-            currentIndex = queue.firstIndex { $0.id == current.id } ?? 0
-        }
-        updateProtected()
-        prefetchUpcoming()
-    }
-
     func playNext() {
-        guard !queue.isEmpty, currentIndex < queue.count - 1 else { return }
-        currentIndex += 1
+        guard !queue.isEmpty else { return }
+        if currentIndex < queue.count - 1 {
+            currentIndex += 1
+        } else if repeatMode == .all {
+            currentIndex = 0
+        } else {
+            return
+        }
         startCurrent()
     }
 
     func playPrevious() {
-        guard !queue.isEmpty, currentIndex > 0 else { return }
-        currentIndex -= 1
+        guard !queue.isEmpty else { return }
+        // Like most players: past the first seconds, "previous" restarts the song.
+        if !isLoadingTrack, currentTime > 3 || (currentIndex == 0 && repeatMode != .all) {
+            seek(to: 0)
+            return
+        }
+        currentIndex = currentIndex > 0 ? currentIndex - 1 : queue.count - 1
         startCurrent()
     }
 
     func togglePlayPause() {
         guard !isLoadingTrack else { return }
+        if let resume = pendingResume {
+            startCurrent(autoPlay: true, startAt: resume)
+            return
+        }
         if isPlaying {
             engine.pause()
         } else {
@@ -128,27 +142,121 @@ final class PlayerViewModel: PlaybackEngineDelegate {
     }
 
     var canPlayNext: Bool {
-        currentIndex < queue.count - 1
+        currentIndex < queue.count - 1 || (repeatMode == .all && !queue.isEmpty)
     }
 
     var canPlayPrevious: Bool {
-        currentIndex > 0
+        currentIndex > 0 || currentTime > 3 || (repeatMode == .all && queue.count > 1)
+    }
+
+    // MARK: - Shuffle & repeat
+
+    /// Turns shuffle on (randomizes what's still to come) or off (restores the original order).
+    func setShuffle(_ on: Bool) {
+        guard on != isShuffled else { return }
+        isShuffled = on
+        guard !queue.isEmpty, currentIndex >= 0, currentIndex < queue.count else {
+            persistState()
+            return
+        }
+
+        let current = queue[currentIndex]
+        if on {
+            let played = Array(queue[...currentIndex])
+            let upcoming = Array(queue[(currentIndex + 1)...]).shuffled()
+            queue = played + upcoming
+        } else {
+            queue = originalQueue
+            currentIndex = queue.firstIndex { $0.id == current.id } ?? 0
+        }
+        queueChanged()
+    }
+
+    func cycleRepeatMode() {
+        repeatMode = repeatMode.next
+        persistState()
+    }
+
+    // MARK: - Queue editing
+
+    /// Songs after the current one.
+    var upcoming: [Track] {
+        guard currentIndex >= 0, currentIndex + 1 < queue.count else { return [] }
+        return Array(queue[(currentIndex + 1)...])
+    }
+
+    /// Plays the song at this position in `upcoming`.
+    func jump(toUpcoming offset: Int) {
+        let target = currentIndex + 1 + offset
+        guard queue.indices.contains(target) else { return }
+        currentIndex = target
+        startCurrent()
+    }
+
+    func removeUpcoming(at offsets: IndexSet) {
+        let base = currentIndex + 1
+        for index in offsets.sorted(by: >) {
+            let position = base + index
+            guard queue.indices.contains(position) else { continue }
+            let removed = queue.remove(at: position)
+            if let original = originalQueue.firstIndex(where: { $0.id == removed.id }) {
+                originalQueue.remove(at: original)
+            }
+        }
+        queueChanged()
+    }
+
+    func moveUpcoming(from source: IndexSet, to destination: Int) {
+        var rest = upcoming
+        rest.move(fromOffsets: source, toOffset: destination)
+        queue = Array(queue[...currentIndex]) + rest
+        queueChanged()
+    }
+
+    /// "Play Next": insert right after the current song.
+    func queueNext(_ item: QueueItem) {
+        insert(item, at: currentIndex + 1)
+    }
+
+    /// "Add to Queue": append at the end.
+    func queueLast(_ item: QueueItem) {
+        insert(item, at: queue.count)
+    }
+
+    private func insert(_ item: QueueItem, at index: Int) {
+        guard !queue.isEmpty else {
+            play(items: [item])
+            return
+        }
+        if let file = item.file { driveFiles[file.id] = file }
+        queue.insert(item.track, at: min(max(index, 0), queue.count))
+        originalQueue.append(item.track)
+        queueChanged()
+    }
+
+    private func queueChanged() {
+        updateProtected()
+        prefetchUpcoming()
+        persistQueue()
     }
 
     // MARK: - Current track
 
-    private func startCurrent() {
+    private func startCurrent(autoPlay: Bool = true, startAt: TimeInterval = 0) {
         let track = queue[currentIndex]
         currentTrack = track
-        currentTime = 0
+        currentTime = startAt
         duration = track.duration
+        pendingResume = nil
         updateProtected()
+        persistState()
 
         guard let fileID = track.driveFileID else {
             loadToken = UUID()
             isLoadingTrack = false
-            engine.load(track: track, autoPlay: true)
-            prefetchUpcoming()
+            engine.load(track: track, autoPlay: autoPlay)
+            if startAt > 0 { engine.seek(to: startAt) }
+            if autoPlay { prefetchUpcoming() }
             return
         }
 
@@ -158,7 +266,7 @@ final class PlayerViewModel: PlaybackEngineDelegate {
         }
 
         // Stop the previous song while this one downloads.
-        if engine.isPlaying { engine.pause() }
+        if autoPlay, engine.isPlaying { engine.pause() }
         isLoadingTrack = true
         let token = UUID()
         loadToken = token
@@ -166,13 +274,16 @@ final class PlayerViewModel: PlaybackEngineDelegate {
         Task { [weak self] in
             do {
                 let url = try await DriveCache.shared.localURL(for: file)
+                await DriveMetadataStore.shared.ensure(fileID: file.id, at: url)
                 guard let self, self.loadToken == token else { return }
+                DriveMetadataStore.shared.apply(to: track, fileID: file.id)
                 track.localFileURL = url.absoluteString
                 self.isLoadingTrack = false
                 self.consecutiveFailures = 0
-                self.engine.load(track: track, autoPlay: true)
+                self.engine.load(track: track, autoPlay: autoPlay)
+                if startAt > 0 { self.engine.seek(to: startAt) }
                 // Only now start fetching the following songs, so they never slow down the current one.
-                self.prefetchUpcoming()
+                if autoPlay { self.prefetchUpcoming() }
             } catch {
                 guard let self, self.loadToken == token else { return }
                 self.handleLoadFailure(error.localizedDescription)
@@ -204,6 +315,7 @@ final class PlayerViewModel: PlaybackEngineDelegate {
 
     /// Current + upcoming Drive songs must survive cache eviction.
     private func updateProtected() {
+        guard queue.indices.contains(currentIndex) else { return }
         var protected = Set(upcomingDriveFiles().map(\.id))
         if let id = queue[currentIndex].driveFileID { protected.insert(id) }
         DriveCache.shared.protectedIDs = protected
@@ -213,23 +325,108 @@ final class PlayerViewModel: PlaybackEngineDelegate {
         DriveCache.shared.prefetch(upcomingDriveFiles())
     }
 
+    // MARK: - Saving & restoring the session
+
+    private func persistQueue() {
+        let items = queue.map { track -> SavedQueueItem in
+            if let id = track.driveFileID, let file = driveFiles[id] {
+                return SavedQueueItem(trackID: nil, drive: SavedDriveFile(file))
+            }
+            return SavedQueueItem(trackID: track.id, drive: nil)
+        }
+        PlaybackSessionStore.save(queue: SavedQueue(items: items, originalOrder: originalQueue.map(\.id)))
+        persistState()
+    }
+
+    private func persistState() {
+        lastStateSave = Date()
+        PlaybackSessionStore.save(state: SavedPlaybackState(
+            currentTrackID: currentTrack?.id,
+            currentIndex: currentIndex,
+            time: pendingResume ?? currentTime,
+            isShuffled: isShuffled,
+            repeatMode: repeatMode.rawValue
+        ))
+    }
+
+    /// Call when the app goes to the background.
+    func saveSession() {
+        persistState()
+    }
+
+    /// Rebuilds the queue from the last session, paused at the saved position.
+    func restoreSession(context: ModelContext) {
+        guard !hasRestored else { return }
+        hasRestored = true
+        guard queue.isEmpty,
+              let saved = PlaybackSessionStore.loadQueue(),
+              let state = PlaybackSessionStore.loadState() else { return }
+
+        let localTracks = (try? context.fetch(FetchDescriptor<Track>())) ?? []
+        let localByID = Dictionary(localTracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+
+        var restored: [Track] = []
+        var files: [String: DriveFile] = [:]
+        for item in saved.items {
+            if let id = item.trackID {
+                if let track = localByID[id] { restored.append(track) }
+            } else if let drive = item.drive {
+                let file = drive.file
+                files[file.id] = file
+                restored.append(.driveTrack(from: file))
+            }
+        }
+        guard !restored.isEmpty else { return }
+
+        let byID = Dictionary(restored.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let original = saved.originalOrder.compactMap { byID[$0] }
+
+        driveFiles = files
+        queue = restored
+        originalQueue = original.count == restored.count ? original : restored
+        isShuffled = state.isShuffled
+        repeatMode = RepeatMode(rawValue: state.repeatMode) ?? .off
+        currentIndex = restored.firstIndex { $0.id == state.currentTrackID }
+            ?? min(max(state.currentIndex, 0), restored.count - 1)
+
+        let track = queue[currentIndex]
+        let isReady = track.driveFileID.map { DriveCache.shared.isCached(fileID: $0) } ?? true
+        if isReady {
+            startCurrent(autoPlay: false, startAt: state.time)
+        } else {
+            // Not downloaded: show it in the mini player and fetch it only when the user presses play.
+            currentTrack = track
+            currentTime = state.time
+            duration = track.duration
+            pendingResume = state.time
+            updateProtected()
+        }
+    }
+
     // MARK: - PlaybackEngineDelegate
 
     func playbackEngineStateDidChange(isPlaying: Bool) {
         self.isPlaying = isPlaying
+        persistState()
     }
 
     func playbackEngineTimeDidChange(currentTime: TimeInterval, duration: TimeInterval) {
         self.currentTime = currentTime
         self.duration = duration
+        if Date().timeIntervalSince(lastStateSave) > 5 { persistState() }
     }
 
     func playbackEngineTrackDidFinish() {
-        // Auto-advance to next track
-        if currentIndex < queue.count - 1 {
-            playNext()
-        } else {
-            self.isPlaying = false
+        switch repeatMode {
+        case .one:
+            engine.seek(to: 0)
+            engine.play()
+        case .off, .all:
+            if currentIndex < queue.count - 1 || (repeatMode == .all && !queue.isEmpty) {
+                playNext()
+            } else {
+                isPlaying = false
+            }
         }
     }
 }

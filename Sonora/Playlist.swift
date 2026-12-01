@@ -69,6 +69,15 @@ final class PlaylistEntry {
 
     var isDrive: Bool { driveFileID != nil }
 
+    /// Drive songs pick up their real tags once known; the stored text is the fallback.
+    var displayTitle: String {
+        driveFileID.flatMap { DriveMetadataStore.shared.metadata(for: $0)?.title } ?? title
+    }
+
+    var displayArtist: String {
+        driveFileID.flatMap { DriveMetadataStore.shared.metadata(for: $0)?.artist } ?? artist
+    }
+
     var driveFile: DriveFile? {
         guard let driveFileID, let driveName, let driveMimeType else { return nil }
         return DriveFile(id: driveFileID, name: driveName, mimeType: driveMimeType, size: driveSize)

@@ -3,6 +3,8 @@ import SwiftUI
 
 struct MainTabView: View {
     @State private var playerViewModel = PlayerViewModel()
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,6 +28,10 @@ struct MainTabView: View {
             MiniPlayerView(playerViewModel: playerViewModel)
         }
         .preferredColorScheme(.dark)
+        .task { playerViewModel.restoreSession(context: modelContext) }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { playerViewModel.saveSession() }
+        }
         .alert("Playback Error", isPresented: Binding(
             get: { playerViewModel.playbackError != nil },
             set: { if !$0 { playerViewModel.playbackError = nil } }

@@ -1,0 +1,134 @@
+import Foundation
+import AVFoundation
+import UIKit
+import Observation
+
+/// Title/artist/album/duration read from the tags of a downloaded Drive song.
+struct DriveMetadata: Codable {
+    var title: String?
+    var artist: String?
+    var album: String?
+    var duration: Double
+}
+
+/// Remembers tags and artwork for Drive songs. Drive only gives us file names, so tags are read
+/// from the audio file the first time it is downloaded (played or prefetched) and kept afterwards.
+@Observable
+final class DriveMetadataStore {
+    static let shared = DriveMetadataStore()
+
+    private(set) var items: [String: DriveMetadata] = [:]
+
+    @ObservationIgnored private var inFlight: Set<String> = []
+    @ObservationIgnored private let imageCache = NSCache<NSString, UIImage>()
+    @ObservationIgnored private let metadataURL: URL
+    @ObservationIgnored private let artworkDirectory: URL
+
+    private init() {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        metadataURL = support.appendingPathComponent("drive_metadata.json")
+
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        artworkDirectory = caches.appendingPathComponent("DriveArtwork", isDirectory: true)
+        try? FileManager.default.createDirectory(at: artworkDirectory, withIntermediateDirectories: true)
+
+        if let data = try? Data(contentsOf: metadataURL),
+           let decoded = try? JSONDecoder().decode([String: DriveMetadata].self, from: data) {
+            items = decoded
+        }
+    }
+
+    // MARK: - Reading
+
+    func metadata(for fileID: String) -> DriveMetadata? {
+        items[fileID]
+    }
+
+    func artworkImage(for fileID: String) -> UIImage? {
+        let key = fileID as NSString
+        if let cached = imageCache.object(forKey: key) { return cached }
+        guard let data = artworkData(for: fileID), let image = UIImage(data: data) else { return nil }
+        imageCache.setObject(image, forKey: key)
+        return image
+    }
+
+    func artworkData(for fileID: String) -> Data? {
+        try? Data(contentsOf: artworkURL(for: fileID))
+    }
+
+    /// Copies known tags and artwork onto a playable track.
+    func apply(to track: Track, fileID: String) {
+        if let meta = items[fileID] {
+            if let title = meta.title { track.title = title }
+            if let artist = meta.artist { track.artist = artist }
+            if let album = meta.album { track.album = album }
+            if meta.duration > 0 { track.duration = meta.duration }
+        }
+        track.artworkData = artworkData(for: fileID)
+    }
+
+    // MARK: - Extracting
+
+    /// Reads the tags from a downloaded file once (no-op if already known).
+    @MainActor
+    func ensure(fileID: String, at url: URL) async {
+        guard items[fileID] == nil, !inFlight.contains(fileID) else { return }
+        inFlight.insert(fileID)
+        defer { inFlight.remove(fileID) }
+
+        let result = await Self.readMetadata(from: url)
+        if let artwork = result.artwork {
+            try? artwork.write(to: artworkURL(for: fileID))
+        }
+        items[fileID] = result.meta
+        save()
+    }
+
+    nonisolated private static func readMetadata(from url: URL) async -> (meta: DriveMetadata, artwork: Data?) {
+        let asset = AVURLAsset(url: url)
+        let seconds = (try? await asset.load(.duration))?.seconds ?? 0
+        let common = (try? await asset.load(.commonMetadata)) ?? []
+
+        var title: String?
+        var artist: String?
+        var album: String?
+        var artwork: Data?
+
+        for item in common {
+            switch item.commonKey {
+            case .commonKeyTitle:
+                title = Self.nonEmpty(try? await item.load(.stringValue))
+            case .commonKeyArtist:
+                artist = Self.nonEmpty(try? await item.load(.stringValue))
+            case .commonKeyAlbumName:
+                album = Self.nonEmpty(try? await item.load(.stringValue))
+            case .commonKeyArtwork:
+                artwork = try? await item.load(.dataValue)
+            default:
+                break
+            }
+        }
+
+        let meta = DriveMetadata(title: title, artist: artist, album: album,
+                                 duration: seconds.isFinite ? seconds : 0)
+        return (meta, artwork)
+    }
+
+    nonisolated private static func nonEmpty(_ value: String?) -> String? {
+        guard let value, !value.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return value
+    }
+
+    // MARK: - Private
+
+    private func artworkURL(for fileID: String) -> URL {
+        artworkDirectory.appendingPathComponent(fileID).appendingPathExtension("img")
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(items) {
+            try? data.write(to: metadataURL, options: .atomic)
+        }
+    }
+}

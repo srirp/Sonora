@@ -145,10 +145,10 @@ struct PlaylistDetailView: View {
                     } label: {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.title)
+                                Text(entry.displayTitle)
                                     .font(.body)
                                     .lineLimit(1)
-                                Text(index == nil ? "Unavailable (removed from device)" : entry.artist)
+                                Text(index == nil ? "Unavailable (removed from device)" : entry.displayArtist)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
@@ -164,6 +164,16 @@ struct PlaylistDetailView: View {
                     }
                     .buttonStyle(.plain)
                     .opacity(index == nil ? 0.5 : 1)
+                    .contextMenu {
+                        if let index {
+                            Button { playerViewModel.queueNext(playable[index].item) } label: {
+                                Label("Play Next", systemImage: "text.insert")
+                            }
+                            Button { playerViewModel.queueLast(playable[index].item) } label: {
+                                Label("Add to Queue", systemImage: "text.append")
+                            }
+                        }
+                    }
                 }
                 .onDelete { offsets in
                     var ordered = entries

@@ -4,6 +4,7 @@ struct PlayerView: View {
     @Bindable var playerViewModel: PlayerViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var showingEqualizer = false
+    @State private var showingQueue = false
 
     var body: some View {
         ZStack {
@@ -20,20 +21,6 @@ struct PlayerView: View {
 
                         Spacer()
 
-                        Button(action: { playerViewModel.setShuffle(!playerViewModel.isShuffled) }) {
-                            Image(systemName: "shuffle")
-                                .font(.title3)
-                                .foregroundColor(playerViewModel.isShuffled ? .accentColor : .gray)
-                        }
-                        .padding(.trailing, 12)
-
-                        Button(action: { showingEqualizer = true }) {
-                            Image(systemName: "slider.vertical.3")
-                                .font(.title3)
-                                .foregroundColor(.gray)
-                        }
-                        .padding(.trailing, 12)
-
                         // Close button
                         Button(action: {
                             dismiss()
@@ -48,16 +35,8 @@ struct PlayerView: View {
 
                     Spacer()
 
-                    // Artwork Placeholder
-                    RoundedRectangle(cornerRadius: 16)
-                        .fill(Color.gray.opacity(0.2))
-                        .aspectRatio(1, contentMode: .fit)
-                        .padding(.horizontal, 32)
-                        .overlay(
-                            Image(systemName: "music.note")
-                                .font(.system(size: 64))
-                                .foregroundColor(.gray)
-                        )
+                    // Artwork
+                    artwork(for: track)
 
                     // Track Details
                     VStack(spacing: 6) {
@@ -127,12 +106,58 @@ struct PlayerView: View {
                     }
                     .foregroundColor(.white)
 
+                    // Shuffle / repeat / queue / equalizer
+                    HStack(spacing: 44) {
+                        Button(action: { playerViewModel.setShuffle(!playerViewModel.isShuffled) }) {
+                            Image(systemName: "shuffle")
+                                .foregroundColor(playerViewModel.isShuffled ? .accentColor : .gray)
+                        }
+                        Button(action: { playerViewModel.cycleRepeatMode() }) {
+                            Image(systemName: playerViewModel.repeatMode == .one ? "repeat.1" : "repeat")
+                                .foregroundColor(playerViewModel.repeatMode == .off ? .gray : .accentColor)
+                        }
+                        Button(action: { showingQueue = true }) {
+                            Image(systemName: "list.bullet")
+                                .foregroundColor(.gray)
+                        }
+                        Button(action: { showingEqualizer = true }) {
+                            Image(systemName: "slider.vertical.3")
+                                .foregroundColor(.gray)
+                        }
+                    }
+                    .font(.title3)
+
                     Spacer()
                 }
             }
         }
         .sheet(isPresented: $showingEqualizer) {
             EqualizerView()
+        }
+        .sheet(isPresented: $showingQueue) {
+            QueueView(playerViewModel: playerViewModel)
+        }
+    }
+
+    @ViewBuilder
+    private func artwork(for track: Track) -> some View {
+        if let data = track.artworkData, let image = UIImage(data: data) {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .aspectRatio(1, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .padding(.horizontal, 32)
+        } else {
+            RoundedRectangle(cornerRadius: 16)
+                .fill(Color.gray.opacity(0.2))
+                .aspectRatio(1, contentMode: .fit)
+                .padding(.horizontal, 32)
+                .overlay(
+                    Image(systemName: "music.note")
+                        .font(.system(size: 64))
+                        .foregroundColor(.gray)
+                )
         }
     }
 

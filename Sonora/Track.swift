@@ -50,12 +50,14 @@ extension Track {
     /// Transient (never inserted into SwiftData) track for a Drive file. The ID is derived from
     /// the Drive file ID, so per-track data such as the loudness cache survives between plays.
     static func driveTrack(from file: DriveFile) -> Track {
-        let title = (file.name as NSString).deletingPathExtension
+        let fileTitle = (file.name as NSString).deletingPathExtension
+        let meta = DriveMetadataStore.shared.metadata(for: file.id)
         return Track(
             id: stableUUID(from: file.id),
-            title: title.isEmpty ? file.name : title,
-            artist: "Google Drive",
-            album: "Google Drive",
+            title: meta?.title ?? (fileTitle.isEmpty ? file.name : fileTitle),
+            artist: meta?.artist ?? "Google Drive",
+            album: meta?.album ?? "Google Drive",
+            duration: meta?.duration ?? 0,
             cloudURL: "drive://\(file.id)"
         )
     }
