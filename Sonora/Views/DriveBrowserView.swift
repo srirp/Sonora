@@ -72,25 +72,17 @@ final class DriveBrowserModel {
     }
 
     /// Copies a Drive song into the permanent on-device Library.
-    func saveToLibrary(_ file: DriveFile, context: ModelContext) async {
-        do {
-            let cached = try await DriveCache.shared.localURL(for: file)
-            // Give the copy its real name so the importer uses it as the title fallback.
-            let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-            try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: temp) }
-            let named = temp.appendingPathComponent(file.name.replacingOccurrences(of: "/", with: "_"))
-            try FileManager.default.copyItem(at: cached, to: named)
+    func saveToLibrary(_ file: DriveFile, context: ModelContext) async throws {
+        let cached = try await DriveCache.shared.localURL(for: file)
+        // Give the copy its real name so the importer uses it as the title fallback.
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let named = temp.appendingPathComponent(file.name.replacingOccurrences(of: "/", with: "_"))
+        try FileManager.default.copyItem(at: cached, to: named)
 
-            let (_, errors) = await MusicImportService.shared.importTracks(from: [named], into: context)
-            if let error = errors.first {
-                errorMessage = error.localizedDescription
-            } else {
-                infoMessage = "Saved \"\(file.name)\" to your Library."
-            }
-        } catch {
-            errorMessage = "Failed to save \(file.name): \(error.localizedDescription)"
-        }
+        let (_, errors) = await MusicImportService.shared.importTracks(from: [named], into: context)
+        if let error = errors.first { throw error }
     }
 }
 
@@ -110,6 +102,8 @@ struct DriveBrowserView: View {
                 signInView
             }
         }
+        .navigationTitle("Drive Folders")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if authManager.isSignedIn {
                 ToolbarItem(placement: .primaryAction) { accountMenu }
@@ -145,6 +139,15 @@ struct DriveBrowserView: View {
             } else {
                 model.reset()
             }
+        }
+    }
+
+    private func save(_ file: DriveFile) async {
+        do {
+            try await model.saveToLibrary(file, context: modelContext)
+            model.infoMessage = "Saved \"\(file.name)\" to your Library."
+        } catch {
+            model.errorMessage = "Failed to save \(file.name): \(error.localizedDescription)"
         }
     }
 
@@ -275,7 +278,7 @@ struct DriveBrowserView: View {
                             isCurrent: playerViewModel.currentTrack?.driveFileID == file.id,
                             isLoading: playerViewModel.isLoadingTrack && playerViewModel.currentTrack?.driveFileID == file.id,
                             onTap: { playerViewModel.playDrive(files: model.audioFiles, startIndex: index) },
-                            onSave: { Task { await model.saveToLibrary(file, context: modelContext) } }
+                            onSave: { Task { await save(file) } }
                         )
                     }
                 }

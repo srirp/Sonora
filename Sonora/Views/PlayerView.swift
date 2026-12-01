@@ -20,6 +20,13 @@ struct PlayerView: View {
 
                         Spacer()
 
+                        Button(action: { playerViewModel.setShuffle(!playerViewModel.isShuffled) }) {
+                            Image(systemName: "shuffle")
+                                .font(.title3)
+                                .foregroundColor(playerViewModel.isShuffled ? .accentColor : .gray)
+                        }
+                        .padding(.trailing, 12)
+
                         Button(action: { showingEqualizer = true }) {
                             Image(systemName: "slider.vertical.3")
                                 .font(.title3)

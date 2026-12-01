@@ -16,6 +16,11 @@ struct MainTabView: View {
                     .tabItem {
                         Label("Library", systemImage: "music.note.house.fill")
                     }
+
+                PlaylistsView(playerViewModel: playerViewModel)
+                    .tabItem {
+                        Label("Playlists", systemImage: "music.note.list")
+                    }
             }
 
             MiniPlayerView(playerViewModel: playerViewModel)

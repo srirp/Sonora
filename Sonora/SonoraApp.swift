@@ -14,6 +14,6 @@ struct SonoraApp: App {
         WindowGroup {
             MainTabView()
         }
-        .modelContainer(for: Track.self)
+        .modelContainer(for: [Track.self, Playlist.self, PlaylistEntry.self, DriveSong.self])
     }
 }

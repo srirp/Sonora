@@ -15,6 +15,17 @@ struct DriveFile: Identifiable, Codable {
     let parents: [String]?
     let thumbnailLink: String?
 
+    init(id: String, name: String, mimeType: String, size: String? = nil,
+         modifiedDate: Date? = nil, parents: [String]? = nil, thumbnailLink: String? = nil) {
+        self.id = id
+        self.name = name
+        self.mimeType = mimeType
+        self.size = size
+        self.modifiedDate = modifiedDate
+        self.parents = parents
+        self.thumbnailLink = thumbnailLink
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, name, mimeType, size, parents, thumbnailLink
         case modifiedDate = "modifiedTime"
@@ -39,22 +50,23 @@ struct DriveFile: Identifiable, Codable {
         }
     }
 
+    static let audioMimeTypes = [
+        "audio/mpeg",      // MP3
+        "audio/mp4",       // M4A
+        "audio/flac",      // FLAC
+        "audio/wav",       // WAV
+        "audio/x-wav",     // WAV alt
+        "audio/ogg",       // OGG
+        "audio/aac",       // AAC
+        "audio/x-m4a",     // M4A alt
+        "audio/webm",      // WebM audio
+        "audio/3gpp",      // 3GPP
+        "audio/3gpp2",     // 3GPP2
+    ]
+
     /// Computed property to check if this is an audio file
     var isAudio: Bool {
-        let audioMimeTypes = [
-            "audio/mpeg",      // MP3
-            "audio/mp4",       // M4A
-            "audio/flac",      // FLAC
-            "audio/wav",       // WAV
-            "audio/x-wav",     // WAV alt
-            "audio/ogg",       // OGG
-            "audio/aac",       // AAC
-            "audio/x-m4a",     // M4A alt
-            "audio/webm",      // WebM audio
-            "audio/3gpp",      // 3GPP
-            "audio/3gpp2",     // 3GPP2
-        ]
-        return audioMimeTypes.contains(mimeType)
+        Self.audioMimeTypes.contains(mimeType)
     }
 
     /// Computed property to check if this is a folder
@@ -142,6 +154,32 @@ final class GoogleDriveService {
         }
     }
 
+    /// List every audio file in the whole Drive (all folders), for the unified Library index.
+    func listAllAudioFiles(pageToken: String? = nil) async throws -> DriveFileListResponse {
+        let token = try await authManager.getValidAccessToken()
+
+        let mimeQuery = DriveFile.audioMimeTypes.map { "mimeType = '\($0)'" }.joined(separator: " or ")
+        var components = URLComponents(string: "\(baseURL)/files")!
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "q", value: "(\(mimeQuery)) and trashed = false"),
+            URLQueryItem(name: "fields", value: "nextPageToken,files(id,name,mimeType,size,modifiedTime)"),
+            URLQueryItem(name: "pageSize", value: "1000")
+        ]
+        if let pageToken {
+            queryItems.append(URLQueryItem(name: "pageToken", value: pageToken))
+        }
+        components.queryItems = queryItems
+
+        var request = URLRequest(url: components.url!)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw DriveError.invalidResponse }
+        if http.statusCode == 401 { throw DriveError.unauthorized }
+        guard http.statusCode == 200 else { throw DriveError.serverError(http.statusCode) }
+        return try JSONDecoder().decode(DriveFileListResponse.self, from: data)
+    }
+
     /// List folders in Google Drive (for navigation)
     func listFolders(folderID: String? = nil) async throws -> DriveFileListResponse {
         let token = try await authManager.getValidAccessToken()
@@ -182,21 +220,7 @@ final class GoogleDriveService {
     }
 
     private func buildAudioQuery(folderID: String?) -> String {
-        let mimeTypes = [
-            "audio/mpeg",      // MP3
-            "audio/mp4",       // M4A
-            "audio/flac",      // FLAC
-            "audio/wav",       // WAV
-            "audio/x-wav",     // WAV alt
-            "audio/ogg",       // OGG
-            "audio/aac",       // AAC
-            "audio/x-m4a",     // M4A alt
-            "audio/webm",      // WebM audio
-            "audio/3gpp",      // 3GPP
-            "audio/3gpp2",     // 3GPP2
-        ]
-
-        let mimeQuery = mimeTypes.map { "mimeType = '\($0)'" }.joined(separator: " or ")
+        let mimeQuery = DriveFile.audioMimeTypes.map { "mimeType = '\($0)'" }.joined(separator: " or ")
         let folderQuery = folderID.map { "'\($0)' in parents" } ?? "'root' in parents"
 
         return "(\(mimeQuery)) and \(folderQuery) and trashed = false"
