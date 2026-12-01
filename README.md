@@ -14,8 +14,6 @@ A personal music player for iPhone, built with SwiftUI. It plays music stored on
 - **Home** with Continue Listening, quick actions, recently played and playlists
 - **Search** across the device, Drive and playlists, plus YouTube search (plays in YouTube's own embedded player; nothing is downloaded)
 
-## Requirements
-
 ## Run Sonora on your own iPhone
 
 You build the app yourself with Xcode and your own free accounts. Nothing is shared with anyone else: your music stays in your own Google Drive and on your phone.
