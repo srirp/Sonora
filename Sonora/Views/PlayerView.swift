@@ -3,6 +3,7 @@ import SwiftUI
 struct PlayerView: View {
     @Bindable var playerViewModel: PlayerViewModel
     @Environment(\.dismiss) private var dismiss
+    @State private var showingEqualizer = false
 
     var body: some View {
         ZStack {
@@ -18,6 +19,13 @@ struct PlayerView: View {
                             .frame(width: 36, height: 5)
 
                         Spacer()
+
+                        Button(action: { showingEqualizer = true }) {
+                            Image(systemName: "slider.vertical.3")
+                                .font(.title3)
+                                .foregroundColor(.gray)
+                        }
+                        .padding(.trailing, 12)
 
                         // Close button
                         Button(action: {
@@ -108,6 +116,9 @@ struct PlayerView: View {
                     Spacer()
                 }
             }
+        }
+        .sheet(isPresented: $showingEqualizer) {
+            EqualizerView()
         }
     }
 
