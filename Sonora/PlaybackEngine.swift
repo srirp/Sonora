@@ -23,6 +23,10 @@ final class PlaybackEngine {
 
     weak var delegate: PlaybackEngineDelegate?
 
+    /// Wired by the view model so steering-wheel / CarPlay / lock-screen skip buttons work.
+    var onNextTrack: (() -> Void)?
+    var onPreviousTrack: (() -> Void)?
+
     private(set) var currentTrack: Track?
     private(set) var isPlaying: Bool = false {
         didSet {
@@ -34,6 +38,7 @@ final class PlaybackEngine {
     init() {
         AudioSessionManager.shared.configureAudioSession()
         setupRemoteCommandCenter()
+        observeAudioSession()
     }
 
     func load(track: Track, autoPlay: Bool = true) {
@@ -80,6 +85,8 @@ final class PlaybackEngine {
         itemDuration = track.duration
         let newItem = AVPlayerItem(url: url)
         self.playerItem = newItem
+        // Highest-quality time-stretch algorithm (only matters if rate != 1.0, but costs nothing).
+        newItem.audioTimePitchAlgorithm = .spectral
         self.player = AVPlayer(playerItem: newItem)
 
         // Set up status observation on the player item
@@ -301,10 +308,56 @@ final class PlaybackEngine {
             return .success
         }
 
+        commandCenter.nextTrackCommand.addTarget { [weak self] _ in
+            guard let self, let onNext = self.onNextTrack else { return .noActionableNowPlayingItem }
+            onNext()
+            return .success
+        }
+
+        commandCenter.previousTrackCommand.addTarget { [weak self] _ in
+            guard let self, let onPrevious = self.onPreviousTrack else { return .noActionableNowPlayingItem }
+            onPrevious()
+            return .success
+        }
+
         commandCenter.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             self?.seek(to: event.positionTime)
             return .success
+        }
+    }
+
+    // MARK: - Interruptions & route changes (phone calls, Siri, car/Bluetooth disconnects)
+
+    private func observeAudioSession() {
+        let center = NotificationCenter.default
+
+        center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            guard let info = note.userInfo,
+                  let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            let optionsRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                switch type {
+                case .began:
+                    self.pause()
+                case .ended:
+                    if AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume) {
+                        try? AVAudioSession.sharedInstance().setActive(true)
+                        self.play()
+                    }
+                @unknown default:
+                    break
+                }
+            }
+        }
+
+        center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
+            // Headphones unplugged / car or Bluetooth disconnected: pause instead of blasting the speaker.
+            MainActor.assumeIsolated { self?.pause() }
         }
     }
 

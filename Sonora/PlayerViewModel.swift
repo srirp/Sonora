@@ -19,6 +19,8 @@ final class PlayerViewModel: PlaybackEngineDelegate {
 
     init() {
         engine.delegate = self
+        engine.onNextTrack = { [weak self] in self?.playNext() }
+        engine.onPreviousTrack = { [weak self] in self?.playPrevious() }
     }
 
     /// Load a queue and start playing at the given index
