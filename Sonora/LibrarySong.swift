@@ -26,6 +26,25 @@ enum LibrarySong: Identifiable {
         }
     }
 
+    var album: String {
+        switch self {
+        case .local(let track): return track.album
+        case .drive(let song): return DriveMetadataStore.shared.metadata(for: song.fileID)?.album ?? ""
+        }
+    }
+
+    /// Every word typed must appear in the title, artist, album or (Drive) file name,
+    /// ignoring case and accents. "pink floyd wall" finds "The Wall" by Pink Floyd.
+    func matches(_ query: String) -> Bool {
+        let words = query.split(whereSeparator: \.isWhitespace)
+        guard !words.isEmpty else { return true }
+        var haystack = "\(title) \(artist) \(album)"
+        if case .drive(let song) = self { haystack += " \(song.name)" }
+        return words.allSatisfy {
+            haystack.range(of: String($0), options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+    }
+
     var isDrive: Bool {
         if case .drive = self { return true }
         return false

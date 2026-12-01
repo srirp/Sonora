@@ -243,12 +243,7 @@ struct SongPickerView: View {
 
     private var songs: [LibrarySong] {
         var all = tracks.map { LibrarySong.local($0) } + driveSongs.map { LibrarySong.drive($0) }
-        let query = search.trimmingCharacters(in: .whitespaces)
-        if !query.isEmpty {
-            all = all.filter {
-                $0.title.localizedCaseInsensitiveContains(query) || $0.artist.localizedCaseInsensitiveContains(query)
-            }
-        }
+        all = all.filter { $0.matches(search) }
         return all.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
