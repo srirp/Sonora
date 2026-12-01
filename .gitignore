@@ -16,3 +16,4 @@ xcuserdata/
 # Secrets (API keys live in the Keychain, not in the repo)
 *.env
 Secrets.xcconfig
+Config/Local.xcconfig

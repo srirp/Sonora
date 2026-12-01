@@ -6,7 +6,7 @@ final class KeychainHelper {
     static let shared = KeychainHelper()
     private init() {}
 
-    private let service = "com.sriki.Sonora"
+    private let service = Bundle.main.bundleIdentifier ?? "Sonora"
 
     enum KeychainError: Error {
         case itemNotFound

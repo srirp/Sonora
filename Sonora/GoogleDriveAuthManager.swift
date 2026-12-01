@@ -47,9 +47,24 @@ final class GoogleDriveAuthManager {
     // TODO: Replace with your actual Google OAuth credentials from Google Cloud Console
     // See: https://console.cloud.google.com/apis/credentials
     // NOTE: For iOS OAuth clients, there is NO client secret - PKCE handles security
-    private let clientID = "404689375207-5oipvqr2lcuqkqkmfm7gt7tr2fn6u6kk.apps.googleusercontent.com"
+    /// Set per person in Config/Shared.xcconfig (or Config/Local.xcconfig) and injected through Info.plist.
+    private let clientID = Bundle.main.object(forInfoDictionaryKey: "GoogleClientID") as? String ?? ""
     private let clientSecret: String? = nil  // iOS clients don't have a secret
-    private let redirectURI = "com.googleusercontent.apps.404689375207-5oipvqr2lcuqkqkmfm7gt7tr2fn6u6kk:/oauth2redirect"
+    private var callbackScheme: String { Self.reversedScheme(for: clientID) }
+    private var redirectURI: String { "\(callbackScheme):/oauth2redirect" }
+
+    /// Google's iOS redirect scheme is the client ID reversed: "123-abc.apps.googleusercontent.com"
+    /// becomes "com.googleusercontent.apps.123-abc".
+    nonisolated static func reversedScheme(for clientID: String) -> String {
+        let suffix = ".apps.googleusercontent.com"
+        let prefix = clientID.hasSuffix(suffix) ? String(clientID.dropLast(suffix.count)) : clientID
+        return "com.googleusercontent.apps.\(prefix)"
+    }
+
+    /// False when the build has no Google client ID (see README, "Run Sonora on your own iPhone").
+    var isConfigured: Bool {
+        !clientID.isEmpty && !clientID.contains("$(") && !clientID.hasPrefix("123456789012")
+    }
 
     private let scopes = [
         "https://www.googleapis.com/auth/drive.readonly",
@@ -88,6 +103,10 @@ final class GoogleDriveAuthManager {
     /// Start OAuth flow using ASWebAuthenticationSession
     func signIn() async {
         guard !isAuthenticating else { return }
+        guard isConfigured else {
+            errorMessage = "Google sign-in isn't set up for this build. Add your Google client ID in Config/Local.xcconfig (see the README)."
+            return
+        }
         isAuthenticating = true
         errorMessage = nil
 
@@ -118,7 +137,7 @@ final class GoogleDriveAuthManager {
         }
 
         await withCheckedContinuation { continuation in
-            authSession = ASWebAuthenticationSession(url: authURL, callbackURLScheme: "com.googleusercontent.apps.404689375207-5oipvqr2lcuqkqkmfm7gt7tr2fn6u6kk") { [weak self] callbackURL, error in
+            authSession = ASWebAuthenticationSession(url: authURL, callbackURLScheme: callbackScheme) { [weak self] callbackURL, error in
                 Task { @MainActor [weak self] in
                     self?.handleAuthCallback(callbackURL: callbackURL, error: error, expectedState: state)
                     continuation.resume()

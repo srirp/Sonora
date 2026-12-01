@@ -171,3 +171,17 @@ final class BuildExpiryTests: XCTestCase {
         XCTAssertNil(BuildExpiry.parseExpiration(from: Data([0x01, 0x02, 0x03])))
     }
 }
+
+@MainActor
+final class GoogleConfigTests: XCTestCase {
+    func testReversedSchemeFromFullClientID() {
+        XCTAssertEqual(
+            GoogleDriveAuthManager.reversedScheme(for: "123-abc.apps.googleusercontent.com"),
+            "com.googleusercontent.apps.123-abc"
+        )
+    }
+
+    func testReversedSchemeFromBarePrefix() {
+        XCTAssertEqual(GoogleDriveAuthManager.reversedScheme(for: "123-abc"), "com.googleusercontent.apps.123-abc")
+    }
+}

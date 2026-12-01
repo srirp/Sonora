@@ -1,0 +1,22 @@
+// Per-person settings for building Sonora.
+//
+// These defaults belong to the original developer. To build with your own Apple ID / Google
+// project, copy Config/Local.xcconfig.example to Config/Local.xcconfig (not committed) and
+// change the values there. See the README, "Run Sonora on your own iPhone".
+
+// Unique app ID. Must differ per Apple account, e.g. com.yourname.Sonora
+BUNDLE_ID = com.sriki.Sonora
+
+// Apple Developer Team ID used for signing (10 characters)
+DEVELOPMENT_TEAM = T2Q6KKH4T4
+
+// Google OAuth iOS client ID, WITHOUT the ".apps.googleusercontent.com" ending
+GOOGLE_CLIENT_ID_PREFIX = 404689375207-5oipvqr2lcuqkqkmfm7gt7tr2fn6u6kk
+
+// Derived values (don't edit)
+PRODUCT_BUNDLE_IDENTIFIER = $(BUNDLE_ID)
+GOOGLE_CLIENT_ID = $(GOOGLE_CLIENT_ID_PREFIX).apps.googleusercontent.com
+GOOGLE_REVERSED_CLIENT_ID = com.googleusercontent.apps.$(GOOGLE_CLIENT_ID_PREFIX)
+
+// Optional personal overrides
+#include? "Local.xcconfig"

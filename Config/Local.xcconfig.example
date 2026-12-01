@@ -1,0 +1,13 @@
+// Copy this file to Config/Local.xcconfig and fill in your own values.
+// Local.xcconfig is ignored by git, so your settings never end up in the repo.
+
+// Unique app ID for your Apple account (must not be com.sriki.Sonora)
+BUNDLE_ID = com.yourname.Sonora
+
+// Your Apple Team ID. Leave this EMPTY and choose your team in Xcode instead
+// (Signing & Capabilities -> Team); Xcode will edit the project file, just don't commit that.
+DEVELOPMENT_TEAM =
+
+// Your Google OAuth iOS client ID, without ".apps.googleusercontent.com"
+// e.g. 123456789012-abcdefghijklmnopqrstuvwxyz123456
+GOOGLE_CLIENT_ID_PREFIX = 123456789012-abcdefghijklmnopqrstuvwxyz123456
