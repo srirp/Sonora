@@ -301,6 +301,7 @@ final class PlayerViewModel: PlaybackEngineDelegate {
                 track.localFileURL = url.absoluteString
                 self.isLoadingTrack = false
                 self.consecutiveFailures = 0
+                print("DEBUG PlayerViewModel: Drive song ready, loading \(track.title) autoPlay=\(autoPlay)")
                 self.engine.load(track: track, autoPlay: autoPlay)
                 if startAt > 0 { self.engine.seek(to: startAt) }
                 // Only now start fetching the following songs, so they never slow down the current one.

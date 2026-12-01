@@ -179,17 +179,27 @@ final class PlaybackEngine {
         try? AVAudioSession.sharedInstance().setActive(true)
         applyEQ()
 
-        do {
-            if !engine.isRunning {
-                // Engine was stopped (interruption / route change): its queue is gone, so reschedule.
-                try engine.start()
-                scheduleFrom(frame: AVAudioFramePosition(pausedTime * sampleRate))
+        if !engine.isRunning {
+            // Engine was stopped (interruption / route change): its queue is gone, so reschedule.
+            var started = false
+            for attempt in 1...2 {
+                do {
+                    try engine.start()
+                    started = true
+                    break
+                } catch {
+                    print("DEBUG PlaybackEngine: engine.start() failed (attempt \(attempt)): \(error)")
+                    try? AVAudioSession.sharedInstance().setActive(true)
+                    engine.prepare()
+                }
             }
-        } catch {
-            print("DEBUG PlaybackEngine: Failed to start engine: \(error)")
-            isPlaying = false
-            return
+            guard started else {
+                isPlaying = false
+                return
+            }
+            scheduleFrom(frame: AVAudioFramePosition(pausedTime * sampleRate))
         }
+        print("DEBUG PlaybackEngine: play() track=\(currentTrack?.title ?? "nil") running=\(engine.isRunning) start=\(pausedTime)")
 
         playerNode.play()
         isPlaying = true
