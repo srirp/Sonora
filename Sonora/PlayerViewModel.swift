@@ -99,12 +99,13 @@ final class PlayerViewModel: PlaybackEngineDelegate {
         currentTrack = track
         currentTime = 0
         duration = track.duration
-        updateProtectedAndPrefetch()
+        updateProtected()
 
         guard let fileID = track.driveFileID else {
             loadToken = UUID()
             isLoadingTrack = false
             engine.load(track: track, autoPlay: true)
+            prefetchUpcoming()
             return
         }
 
@@ -127,6 +128,8 @@ final class PlayerViewModel: PlaybackEngineDelegate {
                 self.isLoadingTrack = false
                 self.consecutiveFailures = 0
                 self.engine.load(track: track, autoPlay: true)
+                // Only now start fetching the following songs, so they never slow down the current one.
+                self.prefetchUpcoming()
             } catch {
                 guard let self, self.loadToken == token else { return }
                 self.handleLoadFailure(error.localizedDescription)
@@ -148,14 +151,23 @@ final class PlayerViewModel: PlaybackEngineDelegate {
         }
     }
 
-    private func updateProtectedAndPrefetch() {
-        var protected: Set<String> = []
-        if let id = queue[currentIndex].driveFileID { protected.insert(id) }
-        if currentIndex + 1 < queue.count, let nextID = queue[currentIndex + 1].driveFileID {
-            protected.insert(nextID)
-            if let file = driveFiles[nextID] { DriveCache.shared.prefetch(file) }
+    private func upcomingDriveFiles() -> [DriveFile] {
+        let end = min(queue.count, currentIndex + 1 + DriveCache.shared.prefetchCount)
+        guard currentIndex + 1 < end else { return [] }
+        return queue[(currentIndex + 1)..<end].compactMap { track in
+            track.driveFileID.flatMap { driveFiles[$0] }
         }
+    }
+
+    /// Current + upcoming Drive songs must survive cache eviction.
+    private func updateProtected() {
+        var protected = Set(upcomingDriveFiles().map(\.id))
+        if let id = queue[currentIndex].driveFileID { protected.insert(id) }
         DriveCache.shared.protectedIDs = protected
+    }
+
+    private func prefetchUpcoming() {
+        DriveCache.shared.prefetch(upcomingDriveFiles())
     }
 
     // MARK: - PlaybackEngineDelegate

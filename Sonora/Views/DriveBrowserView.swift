@@ -165,6 +165,14 @@ struct DriveBrowserView: View {
                     Text(mb >= 1_000 ? "\(mb / 1_000) GB" : "\(mb) MB").tag(mb)
                 }
             }
+            Picker("Download ahead", selection: Binding(
+                get: { DriveCache.shared.prefetchCount },
+                set: { DriveCache.shared.prefetchCount = $0; cacheRefresh += 1 }
+            )) {
+                ForEach(DriveCache.aheadOptions, id: \.self) { count in
+                    Text(count == 1 ? "1 song" : "\(count) songs").tag(count)
+                }
+            }
             Button("Clear Cache") {
                 DriveCache.shared.clear()
                 cacheRefresh += 1

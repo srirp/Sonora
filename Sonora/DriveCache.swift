@@ -9,6 +9,8 @@ final class DriveCache {
     static let shared = DriveCache()
 
     static let limitOptionsMB = [250, 500, 1_000, 2_000, 5_000]
+    static let aheadOptions = [1, 3, 5]
+    private static let aheadKey = "sonora_drive_prefetch_count"
     private static let limitKey = "sonora_drive_cache_limit_mb"
 
     /// Drive file IDs that must not be evicted (current + next song).
@@ -22,6 +24,26 @@ final class DriveCache {
         set { UserDefaults.standard.set(newValue, forKey: Self.limitKey) }
     }
 
+    /// How many upcoming songs to download in the background while the current one plays.
+    var prefetchCount: Int {
+        get {
+            let stored = UserDefaults.standard.integer(forKey: Self.aheadKey)
+            return stored > 0 ? stored : 3
+        }
+        set { UserDefaults.standard.set(newValue, forKey: Self.aheadKey) }
+    }
+
+    /// Waits for connectivity instead of failing when the signal drops (tunnels, weak coverage)
+    /// and allows long stalls on slow connections.
+    private let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.waitsForConnectivity = true
+        config.timeoutIntervalForRequest = 120
+        config.timeoutIntervalForResource = 60 * 60
+        return URLSession(configuration: config)
+    }()
+
+    private var prefetchTask: Task<Void, Never>?
     private let directory: URL
     private var inFlight: [String: Task<URL, Error>] = [:]
 
@@ -49,10 +71,18 @@ final class DriveCache {
         return try await task.value
     }
 
-    /// Starts downloading in the background (errors are ignored; playback will retry on demand).
-    func prefetch(_ file: DriveFile) {
-        guard cachedURL(forFileID: file.id) == nil, inFlight[file.id] == nil else { return }
-        Task { _ = try? await localURL(for: file) }
+    /// Downloads the given songs one after another in the background (one at a time, so they
+    /// don't compete with each other). Errors are ignored; playback retries on demand.
+    func prefetch(_ files: [DriveFile]) {
+        prefetchTask?.cancel()
+        let pending = files.filter { cachedURL(forFileID: $0.id) == nil }
+        guard !pending.isEmpty else { return }
+        prefetchTask = Task {
+            for file in pending {
+                if Task.isCancelled { break }
+                _ = try? await localURL(for: file)
+            }
+        }
     }
 
     var sizeBytes: Int64 {
@@ -107,16 +137,48 @@ final class DriveCache {
 
     private func download(_ file: DriveFile) async throws -> URL {
         let service = GoogleDriveService.shared
-        let token = try await GoogleDriveAuthManager.shared.getValidAccessToken()
         guard let url = URL(string: "\(service.baseURL)/files/\(file.id)?alt=media") else {
             throw GoogleDriveService.DriveError.invalidResponse
         }
-        var request = URLRequest(url: url)
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
-        let (temp, response) = try await URLSession.shared.download(for: request)
-        defer { try? FileManager.default.removeItem(at: temp) }
+        // Slow or flaky connections fail mid-download; retry, resuming from where it stopped when possible.
+        var resumeData: Data?
+        var lastError: Error = GoogleDriveService.DriveError.invalidResponse
 
+        for attempt in 0..<4 {
+            do {
+                let temp: URL
+                let response: URLResponse
+                if let resumeData {
+                    (temp, response) = try await session.download(resumeFrom: resumeData)
+                } else {
+                    let token = try await GoogleDriveAuthManager.shared.getValidAccessToken()
+                    var request = URLRequest(url: url)
+                    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                    (temp, response) = try await session.download(for: request)
+                }
+                defer { try? FileManager.default.removeItem(at: temp) }
+                return try store(temp, response: response, for: file)
+            } catch GoogleDriveService.DriveError.unauthorized {
+                // Token may have expired during a long download: start over with a fresh one.
+                resumeData = nil
+                lastError = GoogleDriveService.DriveError.unauthorized
+                if attempt == 3 { throw lastError }
+            } catch let error as GoogleDriveService.DriveError {
+                throw error // permission denied, not found, error page: retrying won't help
+            } catch {
+                if (error as? URLError)?.code == .cancelled || Task.isCancelled { throw error }
+                resumeData = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
+                lastError = error
+                print("DEBUG DriveCache: download attempt \(attempt + 1) failed: \(error.localizedDescription)")
+                try? await Task.sleep(for: .seconds(2 * (attempt + 1)))
+            }
+        }
+        throw lastError
+    }
+
+    /// Validates a finished download and moves it into the cache.
+    private func store(_ temp: URL, response: URLResponse, for file: DriveFile) throws -> URL {
         guard let http = response as? HTTPURLResponse else {
             throw GoogleDriveService.DriveError.invalidResponse
         }
