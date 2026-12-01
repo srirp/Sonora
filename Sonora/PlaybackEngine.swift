@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import AudioToolbox
 import MediaPlayer
 import UIKit
 
@@ -18,7 +19,21 @@ final class PlaybackEngine {
     private let playerNode = AVAudioPlayerNode()
     private let eqUnit = AVAudioUnitEQ(numberOfBands: EqualizerSettings.eqUnitBandCount)
 
+    /// Apple's peak limiter: catches peaks from EQ boosts / normalization gain so they don't clip.
+    private let limiter = AVAudioUnitEffect(audioComponentDescription: AudioComponentDescription(
+        componentType: kAudioUnitType_Effect,
+        componentSubType: kAudioUnitSubType_PeakLimiter,
+        componentManufacturer: kAudioUnitManufacturer_Apple,
+        componentFlags: 0,
+        componentFlagsMask: 0
+    ))
+
     private var audioFile: AVAudioFile?
+    private var currentURL: URL?
+    private var loudness: Loudness?
+    /// Identifies the current load so late analysis results for an old track are ignored.
+    private var loadToken = 0
+    private var analyzingToken = -1
     private var sampleRate: Double = 44_100
     private var totalFrames: AVAudioFramePosition = 0
     /// File frame at which the currently scheduled segment starts (changes on seek).
@@ -61,6 +76,8 @@ final class PlaybackEngine {
 
         engine.attach(playerNode)
         engine.attach(eqUnit)
+        engine.attach(limiter)
+        configureLimiter()
         configureEQBands()
 
         setupRemoteCommandCenter()
@@ -78,6 +95,10 @@ final class PlaybackEngine {
 
     func load(track: Track, autoPlay: Bool = true) {
         currentTrack = track
+        loadToken += 1
+        let token = loadToken
+        loudness = nil
+        currentURL = nil
 
         generation += 1
         playerNode.stop()
@@ -109,10 +130,36 @@ final class PlaybackEngine {
             lastKnownTime = 0
 
             connectGraph(format: file.processingFormat)
-            applyEQ()
+            currentURL = url
             scheduleFrom(frame: 0)
             delegate?.playbackEngineTimeDidChange(currentTime: 0, duration: duration)
 
+            if EqualizerSettings.shared.normalizationEnabled {
+                if let cached = LoudnessAnalyzer.cached(for: track.id) {
+                    loudness = cached
+                } else {
+                    // Measure before starting so the level doesn't jump mid-song (first play only; result is cached).
+                    isPlaying = false
+                    analyzingToken = token
+                    Task { [weak self] in
+                        let result = await Task.detached(priority: .userInitiated) {
+                            LoudnessAnalyzer.analyze(url: url)
+                        }.value
+                        guard let self, self.loadToken == token else { return }
+                        self.analyzingToken = -1
+                        if let result {
+                            self.loudness = result
+                            LoudnessAnalyzer.store(result, for: track.id)
+                        }
+                        self.applyEQ()
+                        if autoPlay { self.play() }
+                    }
+                    applyEQ()
+                    return
+                }
+            }
+
+            applyEQ()
             if autoPlay {
                 play()
             } else {
@@ -185,8 +232,10 @@ final class PlaybackEngine {
         playerNode.stop()
         engine.disconnectNodeOutput(playerNode)
         engine.disconnectNodeOutput(eqUnit)
+        engine.disconnectNodeOutput(limiter)
         engine.connect(playerNode, to: eqUnit, format: format)
-        engine.connect(eqUnit, to: engine.mainMixerNode, format: format)
+        engine.connect(eqUnit, to: limiter, format: format)
+        engine.connect(limiter, to: engine.mainMixerNode, format: format)
         engine.prepare()
     }
 
@@ -270,17 +319,52 @@ final class PlaybackEngine {
         treble.bypass = false
     }
 
-    /// Pushes the current EqualizerSettings into the EQ unit.
+    private func configureLimiter() {
+        let unit = limiter.audioUnit
+        AudioUnitSetParameter(unit, AudioUnitParameterID(kLimiterParam_AttackTime), kAudioUnitScope_Global, 0, 0.003, 0)
+        AudioUnitSetParameter(unit, AudioUnitParameterID(kLimiterParam_DecayTime), kAudioUnitScope_Global, 0, 0.05, 0)
+        AudioUnitSetParameter(unit, AudioUnitParameterID(kLimiterParam_PreGain), kAudioUnitScope_Global, 0, 0, 0)
+    }
+
+    /// Pushes the current EqualizerSettings (EQ, normalization gain, limiter) into the audio units.
     func applyEQ() {
         let settings = EqualizerSettings.shared
-        eqUnit.bypass = !settings.isEnabled
 
+        // The EQ unit is never bypassed: with the EQ off its bands are flattened, but
+        // its output gain still carries the normalization gain.
+        eqUnit.bypass = false
         for i in 0..<EqualizerSettings.bandCount {
-            eqUnit.bands[i].gain = settings.bandGains[i]
+            eqUnit.bands[i].gain = settings.isEnabled ? settings.bandGains[i] : 0
         }
-        eqUnit.bands[EqualizerSettings.bandCount].gain = settings.bass
-        eqUnit.bands[EqualizerSettings.bandCount + 1].gain = settings.treble
-        eqUnit.globalGain = settings.effectiveGlobalGain
+        eqUnit.bands[EqualizerSettings.bandCount].gain = settings.isEnabled ? settings.bass : 0
+        eqUnit.bands[EqualizerSettings.bandCount + 1].gain = settings.isEnabled ? settings.treble : 0
+
+        var gain: Float = settings.isEnabled ? settings.effectiveGlobalGain : 0
+        if settings.normalizationEnabled, let loudness {
+            gain += LoudnessAnalyzer.gainDB(for: loudness, allowOver: settings.limiterEnabled ? 2 : 0)
+        }
+        eqUnit.globalGain = min(24, max(-96, gain))
+
+        limiter.bypass = !settings.limiterEnabled
+
+        // Normalization switched on mid-track: measure the current track now.
+        if settings.normalizationEnabled, loudness == nil, analyzingToken != loadToken,
+           let track = currentTrack, let url = currentURL {
+            let token = loadToken
+            analyzingToken = token
+            Task { [weak self] in
+                let result = await Task.detached(priority: .userInitiated) {
+                    LoudnessAnalyzer.analyze(url: url)
+                }.value
+                guard let self, self.loadToken == token else { return }
+                self.analyzingToken = -1
+                if let result {
+                    self.loudness = result
+                    LoudnessAnalyzer.store(result, for: track.id)
+                    self.applyEQ()
+                }
+            }
+        }
     }
 
     // MARK: - Interruptions, route & configuration changes

@@ -43,6 +43,8 @@ final class EqualizerSettings {
     var bass: Float
     var treble: Float
     var preamp: Float
+    var normalizationEnabled: Bool
+    var limiterEnabled: Bool
 
     /// Posted after every change so playback engines can re-apply settings.
     nonisolated static let didChangeNotification = Notification.Name("SonoraEqualizerSettingsDidChange")
@@ -54,6 +56,8 @@ final class EqualizerSettings {
         var bass: Float
         var treble: Float
         var preamp: Float
+        var normalizationEnabled: Bool?
+        var limiterEnabled: Bool?
     }
 
     private static let defaultsKey = "sonora_equalizer_settings"
@@ -68,6 +72,8 @@ final class EqualizerSettings {
             bass = stored.bass
             treble = stored.treble
             preamp = stored.preamp
+            normalizationEnabled = stored.normalizationEnabled ?? true
+            limiterEnabled = stored.limiterEnabled ?? true
         } else {
             isEnabled = true
             presetName = "Flat"
@@ -75,6 +81,8 @@ final class EqualizerSettings {
             bass = 0
             treble = 0
             preamp = 0
+            normalizationEnabled = true
+            limiterEnabled = true
         }
     }
 
@@ -91,6 +99,16 @@ final class EqualizerSettings {
 
     func setEnabled(_ value: Bool) {
         isEnabled = value
+        commit()
+    }
+
+    func setNormalizationEnabled(_ value: Bool) {
+        normalizationEnabled = value
+        commit()
+    }
+
+    func setLimiterEnabled(_ value: Bool) {
+        limiterEnabled = value
         commit()
     }
 
@@ -140,7 +158,8 @@ final class EqualizerSettings {
 
     private func commit() {
         let stored = Stored(isEnabled: isEnabled, presetName: presetName, bandGains: bandGains,
-                            bass: bass, treble: treble, preamp: preamp)
+                            bass: bass, treble: treble, preamp: preamp,
+                            normalizationEnabled: normalizationEnabled, limiterEnabled: limiterEnabled)
         if let data = try? JSONEncoder().encode(stored) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
         }

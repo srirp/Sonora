@@ -10,12 +10,33 @@ struct EqualizerView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 24) {
+                    VStack(spacing: 4) {
+                        Toggle("Volume normalization", isOn: Binding(
+                            get: { settings.normalizationEnabled },
+                            set: { settings.setNormalizationEnabled($0) }
+                        ))
+                        Text("Evens out loudness between songs.")
+                            .font(.caption).foregroundColor(.gray)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Toggle("Limiter", isOn: Binding(
+                            get: { settings.limiterEnabled },
+                            set: { settings.setLimiterEnabled($0) }
+                        ))
+                        .padding(.top, 8)
+                        Text("Prevents distortion on loud peaks and EQ boosts.")
+                            .font(.caption).foregroundColor(.gray)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .tint(.accentColor)
+
                     Toggle("Equalizer", isOn: Binding(
                         get: { settings.isEnabled },
                         set: { settings.setEnabled($0) }
                     ))
                     .tint(.accentColor)
 
+                    VStack(spacing: 24) {
                     Picker("Preset", selection: Binding(
                         get: { settings.presetName },
                         set: { settings.applyPreset(named: $0) }
@@ -47,10 +68,11 @@ struct EqualizerView: View {
                     }
 
                     Button("Reset", role: .destructive) { settings.reset() }
+                    }
+                    .opacity(settings.isEnabled ? 1 : 0.5)
+                    .animation(.default, value: settings.isEnabled)
                 }
                 .padding(20)
-                .opacity(settings.isEnabled ? 1 : 0.5)
-                .animation(.default, value: settings.isEnabled)
             }
             .background(Color.black.ignoresSafeArea())
             .foregroundColor(.white)
