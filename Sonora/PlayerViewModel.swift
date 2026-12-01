@@ -252,7 +252,27 @@ final class PlayerViewModel: PlaybackEngineDelegate {
         persistState()
 
         guard let fileID = track.driveFileID else {
-            loadToken = UUID()
+            let token = UUID()
+            loadToken = token
+
+            // First play of a song: measure loudness before starting (cached afterwards). Show the
+            // loading spinner meanwhile instead of a paused-looking player.
+            if let urlString = track.localFileURL, let url = URL(string: urlString),
+               EqualizerSettings.shared.normalizationEnabled,
+               LoudnessAnalyzer.cached(for: track.id) == nil {
+                if autoPlay, engine.isPlaying { engine.pause() }
+                isLoadingTrack = true
+                Task { [weak self] in
+                    await LoudnessAnalyzer.ensure(trackID: track.id, url: url)
+                    guard let self, self.loadToken == token else { return }
+                    self.isLoadingTrack = false
+                    self.engine.load(track: track, autoPlay: autoPlay)
+                    if startAt > 0 { self.engine.seek(to: startAt) }
+                    if autoPlay { self.prefetchUpcoming() }
+                }
+                return
+            }
+
             isLoadingTrack = false
             engine.load(track: track, autoPlay: autoPlay)
             if startAt > 0 { engine.seek(to: startAt) }
@@ -275,6 +295,7 @@ final class PlayerViewModel: PlaybackEngineDelegate {
             do {
                 let url = try await DriveCache.shared.localURL(for: file)
                 await DriveMetadataStore.shared.ensure(fileID: file.id, at: url)
+                await LoudnessAnalyzer.ensure(trackID: track.id, url: url)
                 guard let self, self.loadToken == token else { return }
                 DriveMetadataStore.shared.apply(to: track, fileID: file.id)
                 track.localFileURL = url.absoluteString

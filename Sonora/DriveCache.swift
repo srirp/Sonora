@@ -82,6 +82,7 @@ final class DriveCache {
                 if Task.isCancelled { break }
                 if let url = try? await localURL(for: file) {
                     await DriveMetadataStore.shared.ensure(fileID: file.id, at: url)
+                    await LoudnessAnalyzer.ensure(trackID: Track.stableID(for: file.id), url: url)
                 }
             }
         }

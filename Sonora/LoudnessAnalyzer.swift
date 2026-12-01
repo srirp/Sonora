@@ -72,6 +72,23 @@ enum LoudnessAnalyzer {
 
     // MARK: - Cache
 
+    @MainActor private static var inFlight: Set<UUID> = []
+
+    /// Measures and caches a track's loudness ahead of time (no-op if normalization is off or it's cached),
+    /// so playback can start without waiting.
+    @MainActor static func ensure(trackID: UUID, url: URL) async {
+        guard EqualizerSettings.shared.normalizationEnabled,
+              cached(for: trackID) == nil,
+              !inFlight.contains(trackID) else { return }
+        inFlight.insert(trackID)
+        defer { inFlight.remove(trackID) }
+
+        let result = await Task.detached(priority: .utility) {
+            LoudnessAnalyzer.analyze(url: url)
+        }.value
+        if let result { store(result, for: trackID) }
+    }
+
     private static let cacheKey = "sonora_loudness_cache"
 
     @MainActor static func cached(for id: UUID) -> Loudness? {

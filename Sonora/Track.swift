@@ -53,7 +53,7 @@ extension Track {
         let fileTitle = (file.name as NSString).deletingPathExtension
         let meta = DriveMetadataStore.shared.metadata(for: file.id)
         return Track(
-            id: stableUUID(from: file.id),
+            id: stableID(for: file.id),
             title: meta?.title ?? (fileTitle.isEmpty ? file.name : fileTitle),
             artist: meta?.artist ?? "Google Drive",
             album: meta?.album ?? "Google Drive",
@@ -62,8 +62,8 @@ extension Track {
         )
     }
 
-    private static func stableUUID(from string: String) -> UUID {
-        let b = Array(SHA256.hash(data: Data(string.utf8)).prefix(16))
+    static func stableID(for driveFileID: String) -> UUID {
+        let b = Array(SHA256.hash(data: Data(driveFileID.utf8)).prefix(16))
         return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
                            b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
     }
