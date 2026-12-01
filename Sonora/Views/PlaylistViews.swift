@@ -89,19 +89,8 @@ struct PlaylistDetailView: View {
     @State private var showingRename = false
     @State private var draftName = ""
 
-    /// Playable entries in order. Entries whose local song was deleted are left out.
     private var playable: [(entry: PlaylistEntry, item: QueueItem)] {
-        let byID = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return playlist.sortedEntries.compactMap { entry in
-            if let id = entry.trackID {
-                guard let track = byID[id] else { return nil }
-                return (entry, QueueItem(track: track, file: nil))
-            }
-            if let file = entry.driveFile {
-                return (entry, QueueItem(track: .driveTrack(from: file), file: file))
-            }
-            return nil
-        }
+        playlist.queueItems(localTracks: tracks)
     }
 
     var body: some View {
@@ -113,14 +102,15 @@ struct PlaylistDetailView: View {
                 Section {
                     HStack(spacing: 12) {
                         Button {
-                            playerViewModel.play(items: playable.map(\.item), startIndex: 0)
+                            playerViewModel.playPlaylist(playlist, items: playable.map(\.item), startIndex: 0)
                         } label: {
                             Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
 
                         Button {
-                            playerViewModel.play(
+                            playerViewModel.playPlaylist(
+                                playlist,
                                 items: playable.map(\.item),
                                 startIndex: Int.random(in: 0..<max(playable.count, 1)),
                                 shuffled: true
@@ -140,7 +130,7 @@ struct PlaylistDetailView: View {
                     let index = playable.firstIndex { $0.entry.persistentModelID == entry.persistentModelID }
                     Button {
                         if let index {
-                            playerViewModel.play(items: playable.map(\.item), startIndex: index)
+                            playerViewModel.playPlaylist(playlist, items: playable.map(\.item), startIndex: index)
                         }
                     } label: {
                         HStack(spacing: 12) {

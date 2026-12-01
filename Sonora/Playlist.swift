@@ -21,6 +21,21 @@ final class Playlist {
         entries.sorted { $0.position < $1.position }
     }
 
+    /// Playable entries in order. Entries whose local song was deleted are left out.
+    func queueItems(localTracks: [Track]) -> [(entry: PlaylistEntry, item: QueueItem)] {
+        let byID = Dictionary(localTracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return sortedEntries.compactMap { entry in
+            if let id = entry.trackID {
+                guard let track = byID[id] else { return nil }
+                return (entry, QueueItem(track: track, file: nil))
+            }
+            if let file = entry.driveFile {
+                return (entry, QueueItem(track: .driveTrack(from: file), file: file))
+            }
+            return nil
+        }
+    }
+
     func append(_ song: LibrarySong, in context: ModelContext) {
         let position = (entries.map(\.position).max() ?? -1) + 1
         let entry = PlaylistEntry(position: position, song: song)

@@ -35,6 +35,8 @@ final class PlayerViewModel: PlaybackEngineDelegate {
     var playbackError: String?
     var isShuffled: Bool = false
     var repeatMode: RepeatMode = .off
+    /// The playlist most recently started from the Playlists screen or Home.
+    private(set) var lastPlaylistID: UUID? = UserDefaults.standard.string(forKey: "sonora_last_playlist_id").flatMap(UUID.init)
 
     // Queue management
     private(set) var queue: [Track] = []
@@ -50,6 +52,7 @@ final class PlayerViewModel: PlaybackEngineDelegate {
     private var pendingResume: TimeInterval?
     private var lastStateSave = Date.distantPast
     private var hasRestored = false
+    private var lastRecordedID: UUID?
 
     init() {
         engine.delegate = self
@@ -83,6 +86,13 @@ final class PlayerViewModel: PlaybackEngineDelegate {
         consecutiveFailures = 0
         persistQueue()
         startCurrent()
+    }
+
+    /// Play a playlist (or part of it) and remember it as the last played playlist.
+    func playPlaylist(_ playlist: Playlist, items: [QueueItem], startIndex: Int = 0, shuffled: Bool = false) {
+        lastPlaylistID = playlist.id
+        UserDefaults.standard.set(playlist.id.uuidString, forKey: "sonora_last_playlist_id")
+        play(items: items, startIndex: startIndex, shuffled: shuffled)
     }
 
     /// Load a queue of local tracks and start playing at the given index
@@ -429,6 +439,11 @@ final class PlayerViewModel: PlaybackEngineDelegate {
 
     func playbackEngineStateDidChange(isPlaying: Bool) {
         self.isPlaying = isPlaying
+        // Count a song as "played" once it actually starts playing.
+        if isPlaying, let track = currentTrack, track.id != lastRecordedID {
+            lastRecordedID = track.id
+            PlayHistoryStore.shared.record(track: track, file: track.driveFileID.flatMap { driveFiles[$0] })
+        }
         persistState()
     }
 
