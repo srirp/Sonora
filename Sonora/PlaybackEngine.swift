@@ -15,6 +15,8 @@ final class PlaybackEngine {
     private var player: AVPlayer?
     private var timeObserverToken: Any?
     private var readinessContinuation: CheckedContinuation<Void, Error>?
+    /// Real duration from the player item; Track.duration is 0 for cloud tracks.
+    private var itemDuration: TimeInterval = 0
     private var readinessTimeoutTask: Task<Void, Never>?
     private var statusObservation: NSKeyValueObservation?
     private var playerItem: AVPlayerItem?
@@ -75,6 +77,7 @@ final class PlaybackEngine {
 
         cleanupObservers()
 
+        itemDuration = track.duration
         let newItem = AVPlayerItem(url: url)
         self.playerItem = newItem
         self.player = AVPlayer(playerItem: newItem)
@@ -90,6 +93,8 @@ final class PlaybackEngine {
                 let duration = item.duration.seconds
                 if !duration.isNaN {
                     print("DEBUG PlaybackEngine: Player item duration: \(duration)s")
+                    self.itemDuration = duration
+                    self.updateNowPlayingInfo()
                     self.delegate?.playbackEngineTimeDidChange(currentTime: 0, duration: duration)
                 } else {
                     print("DEBUG PlaybackEngine: Duration is NaN")
@@ -216,7 +221,9 @@ final class PlaybackEngine {
 
     func seek(to time: TimeInterval) {
         let cmTime = CMTime(seconds: time, preferredTimescale: 600)
-        player?.seek(to: cmTime)
+        player?.seek(to: cmTime) { [weak self] _ in
+            Task { @MainActor in self?.updateNowPlayingInfo() }
+        }
         print("DEBUG PlaybackEngine: seeking to \(time)s")
     }
 
@@ -226,6 +233,7 @@ final class PlaybackEngine {
             guard let self = self, let currentItem = self.player?.currentItem else { return }
             let duration = currentItem.duration.seconds
             if !duration.isNaN {
+                self.itemDuration = duration
                 self.delegate?.playbackEngineTimeDidChange(currentTime: time.seconds, duration: duration)
             }
         }
@@ -310,7 +318,7 @@ final class PlaybackEngine {
         nowPlayingInfo[MPMediaItemPropertyTitle] = track.title
         nowPlayingInfo[MPMediaItemPropertyArtist] = track.artist
         nowPlayingInfo[MPMediaItemPropertyAlbumTitle] = track.album
-        nowPlayingInfo[MPMediaItemPropertyPlaybackDuration] = track.duration
+        nowPlayingInfo[MPMediaItemPropertyPlaybackDuration] = itemDuration
         nowPlayingInfo[MPNowPlayingInfoPropertyElapsedPlaybackTime] = player?.currentTime().seconds ?? 0
         nowPlayingInfo[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
 

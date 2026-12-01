@@ -9,10 +9,9 @@ final class AudioSessionManager {
     func configureAudioSession() {
         do {
             let session = AVAudioSession.sharedInstance()
-            // Use .playback category with options for better background streaming support
-            // .mixWithOthers allows audio to mix with other apps
-            // .allowBluetoothA2DP supports Bluetooth streaming
-            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers, .allowBluetoothA2DP])
+            // .playback with no options: the app becomes the Now Playing app (lock-screen controls),
+            // and Bluetooth A2DP output works by default for this category.
+            try session.setCategory(.playback, mode: .default, options: [])
             try session.setActive(true)
             print("DEBUG AudioSessionManager: Audio session configured successfully")
             print("DEBUG AudioSessionManager: Category: \(session.category.rawValue), Mode: \(session.mode.rawValue)")
