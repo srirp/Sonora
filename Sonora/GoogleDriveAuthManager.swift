@@ -72,6 +72,8 @@ final class GoogleDriveAuthManager {
     var userEmail: String?
 
     private var authSession: ASWebAuthenticationSession?
+    /// PKCE secret for the sign-in in progress. Kept in memory only, never written to disk.
+    private var pkceVerifier: String?
     private let presentationProvider = AuthPresentationProvider()
 
     private init() {
@@ -94,7 +96,7 @@ final class GoogleDriveAuthManager {
         let codeChallenge = generateCodeChallenge(from: codeVerifier)
 
         // Save code verifier for token exchange
-        UserDefaults.standard.set(codeVerifier, forKey: "google_pkce_verifier")
+        pkceVerifier = codeVerifier
 
         var components = URLComponents(string: authURL)!
         components.queryItems = [
@@ -134,9 +136,9 @@ final class GoogleDriveAuthManager {
             try KeychainHelper.shared.delete(forKey: accessTokenKey)
             try KeychainHelper.shared.delete(forKey: refreshTokenKey)
             try KeychainHelper.shared.delete(forKey: tokenExpiryKey)
-            UserDefaults.standard.removeObject(forKey: "google_pkce_verifier")
+            pkceVerifier = nil
         } catch {
-            print("Error clearing tokens: \(error)")
+            debugLog("Error clearing tokens: \(error)")
         }
         isSignedIn = false
         userEmail = nil
@@ -175,25 +177,22 @@ final class GoogleDriveAuthManager {
     private func handleAuthCallback(callbackURL: URL?, error: Error?, expectedState: String) {
         defer { isAuthenticating = false }
 
-        print("DEBUG: handleAuthCallback called")
-        print("DEBUG: callbackURL = \(callbackURL?.absoluteString ?? "nil")")
-        print("DEBUG: error = \(error?.localizedDescription ?? "nil")")
+        debugLog("DEBUG: handleAuthCallback called")
+        debugLog("DEBUG: error = \(error?.localizedDescription ?? "nil")")
 
         if let error = error {
             errorMessage = "Authentication cancelled or failed: \(error.localizedDescription)"
-            print("DEBUG: Auth error: \(error)")
+            debugLog("DEBUG: Auth error: \(error)")
             return
         }
 
         guard let callbackURL = callbackURL else {
             errorMessage = "No callback URL received"
-            print("DEBUG: No callback URL")
+            debugLog("DEBUG: No callback URL")
             return
         }
 
         let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)
-        print("DEBUG: URL components = \(components)")
-        print("DEBUG: queryItems = \(components?.queryItems ?? [])")
 
         guard let queryItems = components?.queryItems else {
             errorMessage = "Invalid callback URL"
@@ -202,7 +201,6 @@ final class GoogleDriveAuthManager {
 
         // Verify state
         let state = queryItems.first { $0.name == "state" }?.value
-        print("DEBUG: state = \(state ?? "nil"), expected = \(expectedState)")
         guard state == expectedState else {
             errorMessage = "Invalid state parameter"
             return
@@ -211,18 +209,18 @@ final class GoogleDriveAuthManager {
         // Check for error
         if let oauthError = queryItems.first(where: { $0.name == "error" })?.value {
             errorMessage = "OAuth error: \(oauthError)"
-            print("DEBUG: OAuth error: \(oauthError)")
+            debugLog("DEBUG: OAuth error: \(oauthError)")
             return
         }
 
         // Get authorization code
         guard let code = queryItems.first(where: { $0.name == "code" })?.value else {
             errorMessage = "No authorization code received"
-            print("DEBUG: No code in callback")
+            debugLog("DEBUG: No code in callback")
             return
         }
 
-        print("DEBUG: Got authorization code, exchanging...")
+        debugLog("DEBUG: Got authorization code, exchanging...")
         // Exchange code for tokens
         Task {
             do {
@@ -231,13 +229,13 @@ final class GoogleDriveAuthManager {
                 await fetchUserEmail()
             } catch {
                 errorMessage = "Token exchange failed: \(error.localizedDescription)"
-                print("DEBUG: Token exchange error: \(error)")
+                debugLog("DEBUG: Token exchange error: \(error)")
             }
         }
     }
 
     private func exchangeCodeForTokens(code: String) async throws {
-        guard let codeVerifier = UserDefaults.standard.string(forKey: "google_pkce_verifier") else {
+        guard let codeVerifier = pkceVerifier else {
             throw AuthError.missingCodeVerifier
         }
 
@@ -257,7 +255,6 @@ final class GoogleDriveAuthManager {
 
         components.queryItems = queryItems
 
-        print("DEBUG: Token request body: \(queryItems.map { "\($0.name)=\($0.value ?? "")" }.joined(separator: "&"))")
 
         var request = URLRequest(url: components.url!)
         request.httpMethod = "POST"
@@ -266,12 +263,10 @@ final class GoogleDriveAuthManager {
         let (data, response) = try await URLSession.shared.data(for: request)
 
         if let httpResponse = response as? HTTPURLResponse {
-            print("DEBUG: Token response status: \(httpResponse.statusCode)")
+            debugLog("DEBUG: Token response status: \(httpResponse.statusCode)")
             if httpResponse.statusCode != 200 {
-                print("DEBUG: Error response body: \(String(data: data, encoding: .utf8) ?? "nil")")
             }
         }
-        print("DEBUG: Token response body: \(String(data: data, encoding: .utf8) ?? "nil")")
 
         // Handle potential error responses from Google
         if let errorMessage = try? JSONDecoder().decode(ErrorResponse.self, from: data) {
@@ -281,7 +276,7 @@ final class GoogleDriveAuthManager {
         let tokenResponse = try JSONDecoder().decode(TokenResponse.self, from: data)
 
         try storeTokens(tokenResponse)
-        UserDefaults.standard.removeObject(forKey: "google_pkce_verifier")
+        pkceVerifier = nil
     }
 
     private func refreshAccessToken() async throws -> String {
@@ -340,11 +335,10 @@ final class GoogleDriveAuthManager {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
             let (data, _) = try await URLSession.shared.data(for: request)
-            print("DEBUG: userinfo response body: \(String(data: data, encoding: .utf8) ?? "nil")")
             let userInfo = try JSONDecoder().decode(UserInfo.self, from: data)
             userEmail = userInfo.email
         } catch {
-            print("Failed to fetch user email: \(error)")
+            debugLog("Failed to fetch user email: \(error)")
         }
     }
 

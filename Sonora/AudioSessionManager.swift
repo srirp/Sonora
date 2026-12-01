@@ -16,10 +16,10 @@ final class AudioSessionManager {
             // The system picks the closest rate the current route supports.
             try? session.setPreferredSampleRate(48_000)
             try session.setActive(true)
-            print("DEBUG AudioSessionManager: Audio session configured successfully")
-            print("DEBUG AudioSessionManager: Category: \(session.category.rawValue), Mode: \(session.mode.rawValue)")
+            debugLog("DEBUG AudioSessionManager: Audio session configured successfully")
+            debugLog("DEBUG AudioSessionManager: Category: \(session.category.rawValue), Mode: \(session.mode.rawValue)")
         } catch {
-            print("DEBUG AudioSessionManager: Failed to configure AVAudioSession: \(error.localizedDescription)")
+            debugLog("DEBUG AudioSessionManager: Failed to configure AVAudioSession: \(error.localizedDescription)")
         }
     }
 }

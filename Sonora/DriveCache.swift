@@ -286,7 +286,7 @@ final class DriveCache {
                 if (error as? URLError)?.code == .cancelled || Task.isCancelled { throw error }
                 resumeData = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
                 lastError = error
-                print("DEBUG DriveCache: download attempt \(attempt + 1) failed: \(error.localizedDescription)")
+                debugLog("DEBUG DriveCache: download attempt \(attempt + 1) failed: \(error.localizedDescription)")
                 try? await Task.sleep(for: .seconds(2 * (attempt + 1)))
             }
         }

@@ -21,15 +21,30 @@ struct LibraryView: View {
     @State private var showingDriveFolders = false
 
     /// Local and Drive songs merged, sorted by title, filtered by the search text.
-    private var songs: [LibrarySong] {
-        var all = tracks.map { LibrarySong.local($0) } + driveSongs.map { LibrarySong.drive($0) }
-        all = all.filter { $0.matches(search) }
-        return all.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    /// Rebuilt only when its inputs change, not on every screen update (sorting thousands of songs is slow).
+    @State private var songs: [LibrarySong] = []
+
+    private struct RefreshKey: Equatable {
+        let trackCount: Int
+        let driveCount: Int
+        let metadataCount: Int
+        let search: String
+    }
+
+    private var refreshKey: RefreshKey {
+        RefreshKey(trackCount: tracks.count, driveCount: driveSongs.count,
+                   metadataCount: DriveMetadataStore.shared.items.count, search: search)
+    }
+
+    private func rebuildSongs() {
+        let all = tracks.map { LibrarySong.local($0) } + driveSongs.map { LibrarySong.drive($0) }
+        songs = all
+            .filter { $0.matches(search) }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
     var body: some View {
         NavigationStack {
-            let songs = songs
             List {
                 driveSection
 
@@ -81,6 +96,7 @@ struct LibraryView: View {
                     emptyState
                 }
             }
+            .onChange(of: refreshKey, initial: true) { _, _ in rebuildSongs() }
             .refreshable { await refreshDrive() }
             .searchable(text: $search, prompt: "Songs or artists")
             .navigationTitle("Library")

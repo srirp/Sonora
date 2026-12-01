@@ -141,15 +141,15 @@ final class GoogleDriveService {
         }
 
         guard httpResponse.statusCode == 200 else {
-            print("DEBUG listAudioFiles: status \(httpResponse.statusCode), body: \(String(data: data, encoding: .utf8) ?? "nil")")
+            debugLog("DEBUG listAudioFiles: status \(httpResponse.statusCode), body: \(String(data: data, encoding: .utf8) ?? "nil")")
             throw DriveError.serverError(httpResponse.statusCode)
         }
 
         do {
             return try JSONDecoder().decode(DriveFileListResponse.self, from: data)
         } catch {
-            print("DEBUG listAudioFiles decode error: \(error)")
-            print("DEBUG listAudioFiles body: \(String(data: data, encoding: .utf8) ?? "nil")")
+            debugLog("DEBUG listAudioFiles decode error: \(error)")
+            debugLog("DEBUG listAudioFiles body: \(String(data: data, encoding: .utf8) ?? "nil")")
             throw error
         }
     }
@@ -201,20 +201,20 @@ final class GoogleDriveService {
         let (data, response) = try await URLSession.shared.data(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
-            print("DEBUG listFolders: response is not HTTPURLResponse")
+            debugLog("DEBUG listFolders: response is not HTTPURLResponse")
             throw DriveError.invalidResponse
         }
 
         guard httpResponse.statusCode == 200 else {
-            print("DEBUG listFolders: status \(httpResponse.statusCode), body: \(String(data: data, encoding: .utf8) ?? "nil")")
+            debugLog("DEBUG listFolders: status \(httpResponse.statusCode), body: \(String(data: data, encoding: .utf8) ?? "nil")")
             throw DriveError.invalidResponse
         }
 
         do {
             return try JSONDecoder().decode(DriveFileListResponse.self, from: data)
         } catch {
-            print("DEBUG listFolders decode error: \(error)")
-            print("DEBUG listFolders body: \(String(data: data, encoding: .utf8) ?? "nil")")
+            debugLog("DEBUG listFolders decode error: \(error)")
+            debugLog("DEBUG listFolders body: \(String(data: data, encoding: .utf8) ?? "nil")")
             throw error
         }
     }

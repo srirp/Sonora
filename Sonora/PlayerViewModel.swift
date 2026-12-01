@@ -344,7 +344,7 @@ final class PlayerViewModel: PlaybackEngineDelegate {
                 track.localFileURL = url.absoluteString
                 self.isLoadingTrack = false
                 self.consecutiveFailures = 0
-                print("DEBUG PlayerViewModel: Drive song ready, loading \(track.title) autoPlay=\(autoPlay)")
+                debugLog("DEBUG PlayerViewModel: Drive song ready, loading \(track.title) autoPlay=\(autoPlay)")
                 self.engine.load(track: track, autoPlay: autoPlay)
                 if startAt > 0 { self.engine.seek(to: startAt) }
                 // Only now start fetching the following songs, so they never slow down the current one.
@@ -359,7 +359,7 @@ final class PlayerViewModel: PlaybackEngineDelegate {
     /// Skip a song that can't be loaded, but stop (and tell the user) after repeated failures,
     /// e.g. when offline, instead of racing through the whole queue.
     private func handleLoadFailure(_ message: String) {
-        print("DEBUG PlayerViewModel: failed to load track: \(message)")
+        debugLog("DEBUG PlayerViewModel: failed to load track: \(message)")
         isLoadingTrack = false
         consecutiveFailures += 1
         if consecutiveFailures < 3, canPlayNext {

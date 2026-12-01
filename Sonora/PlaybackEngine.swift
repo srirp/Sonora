@@ -106,14 +106,14 @@ final class PlaybackEngine {
 
         guard let urlString = track.localFileURL ?? track.cloudURL,
               let url = URL(string: urlString), url.scheme == "file" else {
-            print("DEBUG PlaybackEngine: \(PlaybackError.unsupportedURL.localizedDescription)")
+            debugLog("DEBUG PlaybackEngine: \(PlaybackError.unsupportedURL.localizedDescription)")
             audioFile = nil
             isPlaying = false
             return
         }
 
         guard FileManager.default.fileExists(atPath: url.path) else {
-            print("DEBUG PlaybackEngine: File does not exist at \(url.path)")
+            debugLog("DEBUG PlaybackEngine: File does not exist at \(url.path)")
             audioFile = nil
             isPlaying = false
             return
@@ -166,7 +166,7 @@ final class PlaybackEngine {
                 isPlaying = false
             }
         } catch {
-            print("DEBUG PlaybackEngine: Failed to open audio file: \(error)")
+            debugLog("DEBUG PlaybackEngine: Failed to open audio file: \(error)")
             audioFile = nil
             isPlaying = false
         }
@@ -188,7 +188,7 @@ final class PlaybackEngine {
                     started = true
                     break
                 } catch {
-                    print("DEBUG PlaybackEngine: engine.start() failed (attempt \(attempt)): \(error)")
+                    debugLog("DEBUG PlaybackEngine: engine.start() failed (attempt \(attempt)): \(error)")
                     try? AVAudioSession.sharedInstance().setActive(true)
                     engine.prepare()
                 }
@@ -199,7 +199,7 @@ final class PlaybackEngine {
             }
             scheduleFrom(frame: AVAudioFramePosition(pausedTime * sampleRate))
         }
-        print("DEBUG PlaybackEngine: play() track=\(currentTrack?.title ?? "nil") running=\(engine.isRunning) start=\(pausedTime)")
+        debugLog("DEBUG PlaybackEngine: play() track=\(currentTrack?.title ?? "nil") running=\(engine.isRunning) start=\(pausedTime)")
 
         playerNode.play()
         isPlaying = true
@@ -296,7 +296,7 @@ final class PlaybackEngine {
 
     private func segmentFinished(generation gen: Int) {
         guard gen == generation else { return }
-        print("DEBUG PlaybackEngine: track finished")
+        debugLog("DEBUG PlaybackEngine: track finished")
         stopTimer()
         pausedTime = duration
         lastKnownTime = duration
@@ -447,7 +447,7 @@ final class PlaybackEngine {
                 try engine.start()
                 playerNode.play()
             } catch {
-                print("DEBUG PlaybackEngine: Failed to restart engine: \(error)")
+                debugLog("DEBUG PlaybackEngine: Failed to restart engine: \(error)")
                 stopTimer()
                 isPlaying = false
             }
