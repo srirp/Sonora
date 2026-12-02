@@ -23,8 +23,19 @@ actor ArtworkLookup {
         return URLSession(configuration: config)
     }()
 
+    /// For bulk jobs: never uses cellular or Low Data Mode connections.
+    private let wifiSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 15
+        config.allowsCellularAccess = false
+        config.allowsExpensiveNetworkAccess = false
+        config.allowsConstrainedNetworkAccess = false
+        return URLSession(configuration: config)
+    }()
+
     /// `title`/`artist` come from the file's tags when it has them; `fileName` is the fallback.
-    func fetch(title: String?, artist: String?, fileName: String) async -> Result {
+    func fetch(title: String?, artist: String?, fileName: String, wifiOnly: Bool = false) async -> Result {
+        let session = wifiOnly ? wifiSession : self.session
         if Date() < blockedUntil { return .failed }
 
         let tagTitle = Self.clean(title ?? "")
@@ -122,5 +133,73 @@ actor ArtworkLookup {
         return folded
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .filter { !$0.isEmpty }
+    }
+}
+
+/// Fills in missing covers for the whole Drive library, by file name only (no audio is
+/// downloaded: about 100 KB per song). Wi-Fi only, one search every few seconds.
+@MainActor
+@Observable
+final class ArtworkBulkFetcher {
+    static let shared = ArtworkBulkFetcher()
+
+    private(set) var isRunning = false
+    private(set) var done = 0
+    private(set) var total = 0
+    private(set) var found = 0
+    /// Set when the job stopped early (e.g. no Wi-Fi), for the UI to show.
+    private(set) var stopReason: String?
+
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    /// Songs that still need a cover, not counting ones already searched with no match.
+    func missingCount(in songs: [DriveSong]) -> Int {
+        songs.filter { DriveMetadataStore.shared.needsArtworkLookup(fileID: $0.fileID) }.count
+    }
+
+    func start(songs: [DriveSong]) {
+        guard !isRunning else { return }
+        let pending = songs
+            .filter { DriveMetadataStore.shared.needsArtworkLookup(fileID: $0.fileID) }
+            .map { (id: $0.fileID, name: $0.name) }
+        guard !pending.isEmpty else { return }
+
+        isRunning = true
+        done = 0
+        found = 0
+        total = pending.count
+        stopReason = nil
+
+        task = Task { [weak self] in
+            var consecutiveFailures = 0
+            for item in pending {
+                if Task.isCancelled { break }
+                guard let self else { return }
+                let outcome = await DriveMetadataStore.shared.fetchArtwork(fileID: item.id, fileName: item.name, wifiOnly: true)
+                switch outcome {
+                case .found:
+                    self.found += 1
+                    consecutiveFailures = 0
+                case .failed:
+                    consecutiveFailures += 1
+                    if consecutiveFailures >= 3 {
+                        self.stopReason = "Stopped: no Wi-Fi connection or Apple's service is busy. Try again later."
+                        self.finish()
+                        return
+                    }
+                default:
+                    consecutiveFailures = 0
+                }
+                self.done += 1
+            }
+            self?.finish()
+        }
+    }
+
+    func cancel() { task?.cancel() }
+
+    private func finish() {
+        isRunning = false
+        task = nil
     }
 }

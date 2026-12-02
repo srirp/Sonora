@@ -134,6 +134,9 @@ struct LibraryView: View {
                     sync.clear(context: modelContext)
                 }
             }
+            .onChange(of: ArtworkBulkFetcher.shared.stopReason) { _, reason in
+                if let reason { show("Artwork", reason) }
+            }
             .onChange(of: sync.errorMessage) { _, message in
                 if let message { show("Drive Sync Failed", message) }
             }
@@ -209,6 +212,18 @@ struct LibraryView: View {
                 if authManager.isSignedIn {
                     Button { Task { await sync.sync(context: modelContext) } } label: {
                         Label("Sync Drive Now", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    let fetcher = ArtworkBulkFetcher.shared
+                    if fetcher.isRunning {
+                        Button { fetcher.cancel() } label: {
+                            Label("Stop Fetching Artwork (\(fetcher.done)/\(fetcher.total))", systemImage: "stop.circle")
+                        }
+                    } else {
+                        let missing = fetcher.missingCount(in: driveSongs)
+                        Button { fetcher.start(songs: driveSongs) } label: {
+                            Label("Fetch Missing Artwork (\(missing))", systemImage: "photo.on.rectangle")
+                        }
+                        .disabled(missing == 0)
                     }
                     Button(role: .destructive) { Task { await authManager.signOut() } } label: {
                         Label("Sign Out of Drive", systemImage: "rectangle.portrait.and.arrow.right")

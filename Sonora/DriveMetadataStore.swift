@@ -26,6 +26,9 @@ final class DriveMetadataStore {
 
     @ObservationIgnored private var inFlight: Set<String> = []
     @ObservationIgnored private var artworkInFlight: Set<String> = []
+    /// Songs searched by file name (not downloaded yet) with no online match.
+    @ObservationIgnored private var noMatchIDs: Set<String> = []
+    @ObservationIgnored private let noMatchURL: URL
     @ObservationIgnored private let imageCache = NSCache<NSString, UIImage>()
     @ObservationIgnored private let metadataURL: URL
     @ObservationIgnored private let artworkDirectory: URL
@@ -34,6 +37,12 @@ final class DriveMetadataStore {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         metadataURL = support.appendingPathComponent("drive_metadata.json")
+
+        noMatchURL = support.appendingPathComponent("artwork_nomatch.json")
+        if let data = try? Data(contentsOf: noMatchURL),
+           let ids = try? JSONDecoder().decode(Set<String>.self, from: data) {
+            noMatchIDs = ids
+        }
 
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         artworkDirectory = caches.appendingPathComponent("DriveArtwork", isDirectory: true)
@@ -98,35 +107,58 @@ final class DriveMetadataStore {
         save()
     }
 
-    /// Fallback when the file has no embedded cover: look the song up online (iTunes). Call after
-    /// `ensure`. Returns true if a cover is available afterwards.
+    enum ArtworkOutcome { case have, found, none, failed, skipped }
+
+    /// Fallback when the file has no embedded cover: look the song up online (iTunes). Works
+    /// without the file being downloaded (uses the file name when there are no tags yet).
+    /// Returns true if a cover is available afterwards.
     @MainActor
     @discardableResult
     func ensureArtwork(fileID: String, fileName: String) async -> Bool {
-        if hasArtwork(fileID) { return true }
-        guard var meta = items[fileID], meta.artworkSource != "none",
-              !artworkInFlight.contains(fileID) else { return false }
+        let outcome = await fetchArtwork(fileID: fileID, fileName: fileName)
+        return outcome == .have || outcome == .found
+    }
+
+    @MainActor
+    func fetchArtwork(fileID: String, fileName: String, wifiOnly: Bool = false) async -> ArtworkOutcome {
+        if hasArtwork(fileID) { return .have }
+        var meta = items[fileID]
+        guard meta?.artworkSource != "none", !noMatchIDs.contains(fileID),
+              !artworkInFlight.contains(fileID) else { return .skipped }
         artworkInFlight.insert(fileID)
         defer { artworkInFlight.remove(fileID) }
 
-        let result = await ArtworkLookup.shared.fetch(title: meta.title, artist: meta.artist, fileName: fileName)
+        let result = await ArtworkLookup.shared.fetch(title: meta?.title, artist: meta?.artist,
+                                                      fileName: fileName, wifiOnly: wifiOnly)
         switch result {
         case .found(let data):
             try? data.write(to: artworkURL(for: fileID))
-            meta.artworkSource = "online"
             imageCache.removeObject(forKey: fileID as NSString)
-            items[fileID] = meta
+            if var m = meta {
+                m.artworkSource = "online"
+                items[fileID] = m
+                save()
+            }
             artworkRevision += 1
-            save()
-            return true
+            return .found
         case .notFound:
-            meta.artworkSource = "none"
-            items[fileID] = meta
-            save()
-            return false
+            if meta != nil {
+                meta?.artworkSource = "none"
+                items[fileID] = meta
+                save()
+            } else {
+                noMatchIDs.insert(fileID)
+                saveNoMatches()
+            }
+            return .none
         case .failed:
-            return false
+            return .failed
         }
+    }
+
+    /// True if a cover is missing and no search has ruled it out yet.
+    func needsArtworkLookup(fileID: String) -> Bool {
+        !hasArtwork(fileID) && items[fileID]?.artworkSource != "none" && !noMatchIDs.contains(fileID)
     }
 
     private func hasArtwork(_ fileID: String) -> Bool {
@@ -172,6 +204,12 @@ final class DriveMetadataStore {
 
     private func artworkURL(for fileID: String) -> URL {
         artworkDirectory.appendingPathComponent(fileID).appendingPathExtension("img")
+    }
+
+    private func saveNoMatches() {
+        if let data = try? JSONEncoder().encode(noMatchIDs) {
+            try? data.write(to: noMatchURL, options: .atomic)
+        }
     }
 
     private func save() {
