@@ -494,6 +494,9 @@ final class PlaybackEngine {
         }
     }
 
+    /// Re-publishes lock-screen info, e.g. after a cover arrives late.
+    func refreshNowPlayingInfo() { updateNowPlayingInfo() }
+
     private func updateNowPlayingInfo() {
         guard let track = currentTrack else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil

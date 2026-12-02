@@ -9,6 +9,9 @@ struct DriveMetadata: Codable {
     var artist: String?
     var album: String?
     var duration: Double
+    /// Where the cover came from: "embedded" (in the file), "online" (iTunes lookup), or "none"
+    /// (looked up, nothing matched). nil = not resolved yet. Optional so older saved data still loads.
+    var artworkSource: String?
 }
 
 /// Remembers tags and artwork for Drive songs. Drive only gives us file names, so tags are read
@@ -18,8 +21,11 @@ final class DriveMetadataStore {
     static let shared = DriveMetadataStore()
 
     private(set) var items: [String: DriveMetadata] = [:]
+    /// Bumped whenever an artwork file is written, so lists showing covers refresh.
+    private(set) var artworkRevision = 0
 
     @ObservationIgnored private var inFlight: Set<String> = []
+    @ObservationIgnored private var artworkInFlight: Set<String> = []
     @ObservationIgnored private let imageCache = NSCache<NSString, UIImage>()
     @ObservationIgnored private let metadataURL: URL
     @ObservationIgnored private let artworkDirectory: URL
@@ -46,6 +52,7 @@ final class DriveMetadataStore {
     }
 
     func artworkImage(for fileID: String) -> UIImage? {
+        _ = artworkRevision // observed: re-render when a cover arrives
         let key = fileID as NSString
         if let cached = imageCache.object(forKey: key) { return cached }
         guard let data = artworkData(for: fileID), let image = UIImage(data: data) else { return nil }
@@ -70,19 +77,60 @@ final class DriveMetadataStore {
 
     // MARK: - Extracting
 
-    /// Reads the tags from a downloaded file once (no-op if already known).
+    /// Reads the tags and embedded cover from a downloaded file (once; again only if the cover
+    /// file was lost and could still come from the file).
     @MainActor
     func ensure(fileID: String, at url: URL) async {
-        guard items[fileID] == nil, !inFlight.contains(fileID) else { return }
+        guard !inFlight.contains(fileID) else { return }
+        if let existing = items[fileID], hasArtwork(fileID) || existing.artworkSource == "none" { return }
         inFlight.insert(fileID)
         defer { inFlight.remove(fileID) }
 
         let result = await Self.readMetadata(from: url)
+        var meta = result.meta
         if let artwork = result.artwork {
             try? artwork.write(to: artworkURL(for: fileID))
+            meta.artworkSource = "embedded"
+            imageCache.removeObject(forKey: fileID as NSString)
+            artworkRevision += 1
         }
-        items[fileID] = result.meta
+        items[fileID] = meta
         save()
+    }
+
+    /// Fallback when the file has no embedded cover: look the song up online (iTunes). Call after
+    /// `ensure`. Returns true if a cover is available afterwards.
+    @MainActor
+    @discardableResult
+    func ensureArtwork(fileID: String, fileName: String) async -> Bool {
+        if hasArtwork(fileID) { return true }
+        guard var meta = items[fileID], meta.artworkSource != "none",
+              !artworkInFlight.contains(fileID) else { return false }
+        artworkInFlight.insert(fileID)
+        defer { artworkInFlight.remove(fileID) }
+
+        let result = await ArtworkLookup.shared.fetch(title: meta.title, artist: meta.artist, fileName: fileName)
+        switch result {
+        case .found(let data):
+            try? data.write(to: artworkURL(for: fileID))
+            meta.artworkSource = "online"
+            imageCache.removeObject(forKey: fileID as NSString)
+            items[fileID] = meta
+            artworkRevision += 1
+            save()
+            return true
+        case .notFound:
+            meta.artworkSource = "none"
+            items[fileID] = meta
+            save()
+            return false
+        case .failed:
+            return false
+        }
+    }
+
+    private func hasArtwork(_ fileID: String) -> Bool {
+        FileManager.default.fileExists(atPath: artworkURL(for: fileID).path)
     }
 
     nonisolated private static func readMetadata(from url: URL) async -> (meta: DriveMetadata, artwork: Data?) {
@@ -111,7 +159,7 @@ final class DriveMetadataStore {
         }
 
         let meta = DriveMetadata(title: title, artist: artist, album: album,
-                                 duration: seconds.isFinite ? seconds : 0)
+                                 duration: seconds.isFinite ? seconds : 0, artworkSource: nil)
         return (meta, artwork)
     }
 

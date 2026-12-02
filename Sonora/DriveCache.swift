@@ -107,6 +107,7 @@ final class DriveCache {
                 if let url = try? await localURL(for: file) {
                     await DriveMetadataStore.shared.ensure(fileID: file.id, at: url)
                     await LoudnessAnalyzer.ensure(trackID: Track.stableID(for: file.id), url: url)
+                    await DriveMetadataStore.shared.ensureArtwork(fileID: file.id, fileName: file.name)
                 }
             }
         }
@@ -167,6 +168,7 @@ final class DriveCache {
 
         await DriveMetadataStore.shared.ensure(fileID: file.id, at: destination)
         await LoudnessAnalyzer.ensure(trackID: Track.stableID(for: file.id), url: destination)
+        await DriveMetadataStore.shared.ensureArtwork(fileID: file.id, fileName: file.name)
     }
 
     /// Keeps several songs offline, one at a time. Returns how many failed.

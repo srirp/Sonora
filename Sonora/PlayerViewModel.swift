@@ -349,6 +349,14 @@ final class PlayerViewModel: PlaybackEngineDelegate {
                 if startAt > 0 { self.engine.seek(to: startAt) }
                 // Only now start fetching the following songs, so they never slow down the current one.
                 if autoPlay { self.prefetchUpcoming() }
+                // No cover in the file: look it up online without holding up playback.
+                if track.artworkData == nil {
+                    Task { [weak self] in
+                        guard await DriveMetadataStore.shared.ensureArtwork(fileID: file.id, fileName: file.name) else { return }
+                        track.artworkData = DriveMetadataStore.shared.artworkData(for: file.id)
+                        self?.engine.refreshNowPlayingInfo()
+                    }
+                }
             } catch {
                 guard let self, self.loadToken == token else { return }
                 self.handleLoadFailure(error.localizedDescription)
