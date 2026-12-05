@@ -19,6 +19,7 @@ struct LibraryView: View {
     @State private var alertMessage: String?
     @State private var songToAdd: LibrarySong?
     @State private var showingDriveFolders = false
+    @State private var autoSyncTried = false
 
     /// Local and Drive songs merged, sorted by title, filtered by the search text.
     /// Rebuilt only when its inputs change, not on every screen update (sorting thousands of songs is slow).
@@ -122,14 +123,11 @@ struct LibraryView: View {
             } message: {
                 Text(alertMessage ?? "")
             }
-            .task {
-                if authManager.isSignedIn && (driveSongs.isEmpty || sync.isStale) {
-                    await sync.sync(context: modelContext)
-                }
-            }
+            .task { await autoSyncIfNeeded() }
             .onChange(of: authManager.isSignedIn) { _, signedIn in
                 if signedIn {
-                    Task { await sync.sync(context: modelContext) }
+                    autoSyncTried = false
+                    Task { await autoSyncIfNeeded() }
                 } else {
                     sync.clear(context: modelContext)
                 }
@@ -164,7 +162,13 @@ struct LibraryView: View {
                 }
                 .foregroundStyle(.primary)
             } footer: {
-                if sync.isSyncing { Text("Syncing your Drive songs…") }
+                if sync.isSyncing {
+                    Text("Syncing your Drive songs…")
+                } else if sync.failedQuietly {
+                    Text("Couldn't sync Drive. Pull down to try again.")
+                } else if let last = sync.lastSync {
+                    Text("Last synced \(last, format: .relative(presentation: .named)). Pull down to sync.")
+                }
             }
         } else {
             Section {
@@ -285,6 +289,14 @@ struct LibraryView: View {
         case .local(let track): return current.id == track.id
         case .drive(let drive): return current.driveFileID == drive.fileID
         }
+    }
+
+    /// The only automatic sync: when signed in but there is no saved list yet. Once per sign-in,
+    /// so a failure doesn't retry every time this screen appears.
+    private func autoSyncIfNeeded() async {
+        guard authManager.isSignedIn, driveSongs.isEmpty, !autoSyncTried else { return }
+        autoSyncTried = true
+        await sync.sync(context: modelContext, userInitiated: false)
     }
 
     private func refreshDrive() async {

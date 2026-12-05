@@ -39,24 +39,25 @@ final class DriveSong {
     }
 }
 
-/// Refreshes the DriveSong index from Google Drive.
+/// Refreshes the DriveSong index from Google Drive. Runs only when asked (pull to refresh, menu)
+/// and once automatically when there is no saved list yet.
 @MainActor
 @Observable
 final class DriveLibrarySync {
     var isSyncing = false
     var errorMessage: String?
+    /// An automatic sync (nobody asked for it) failed: shown as a quiet hint, not an alert.
+    var failedQuietly = false
+    private(set) var lastSync: Date? = UserDefaults.standard.object(forKey: "sonora_drive_last_sync") as? Date
 
     private static let lastSyncKey = "sonora_drive_last_sync"
 
-    var isStale: Bool {
-        guard let last = UserDefaults.standard.object(forKey: Self.lastSyncKey) as? Date else { return true }
-        return Date().timeIntervalSince(last) > 60 * 60
-    }
-
-    func sync(context: ModelContext) async {
+    /// Replaces the saved list only when the whole listing succeeded; on failure it stays as it was.
+    func sync(context: ModelContext, userInitiated: Bool = true) async {
         guard !isSyncing else { return }
         isSyncing = true
         errorMessage = nil
+        failedQuietly = false
         defer { isSyncing = false }
 
         do {
@@ -64,7 +65,9 @@ final class DriveLibrarySync {
             var pageToken: String?
             var pages = 0
             repeat {
-                let page = try await GoogleDriveService.shared.listAllAudioFiles(pageToken: pageToken)
+                let page = try await Self.withRetry {
+                    try await GoogleDriveService.shared.listAllAudioFiles(pageToken: pageToken)
+                }
                 files += page.files
                 pageToken = page.nextPageToken
                 pages += 1
@@ -85,9 +88,15 @@ final class DriveLibrarySync {
                 context.delete(song)
             }
             try context.save()
-            UserDefaults.standard.set(Date(), forKey: Self.lastSyncKey)
+            let now = Date()
+            UserDefaults.standard.set(now, forKey: Self.lastSyncKey)
+            lastSync = now
         } catch {
-            errorMessage = error.localizedDescription
+            if userInitiated {
+                errorMessage = Self.friendlyMessage(for: error)
+            } else {
+                failedQuietly = true
+            }
         }
     }
 
@@ -98,5 +107,26 @@ final class DriveLibrarySync {
             try? context.save()
         }
         UserDefaults.standard.removeObject(forKey: Self.lastSyncKey)
+        lastSync = nil
+    }
+
+    /// Network hiccups are retried with a short delay; auth and server errors are not.
+    private static func withRetry<T>(_ work: () async throws -> T) async throws -> T {
+        var attempt = 0
+        while true {
+            do {
+                return try await work()
+            } catch let error as URLError where attempt < 3 && error.code != .cancelled {
+                attempt += 1
+                try await Task.sleep(for: .seconds(2 * attempt))
+            }
+        }
+    }
+
+    private static func friendlyMessage(for error: Error) -> String {
+        if error is URLError {
+            return "Couldn't reach Google Drive. Your saved songs are unchanged. Try again when the connection is better."
+        }
+        return error.localizedDescription
     }
 }

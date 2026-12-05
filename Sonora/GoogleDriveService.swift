@@ -107,6 +107,15 @@ final class GoogleDriveService {
     let baseURL = "https://www.googleapis.com/drive/v3"
     private let authManager = GoogleDriveAuthManager.shared
 
+    /// For the library sync: waits for connectivity and tolerates slow connections.
+    private let listSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.waitsForConnectivity = true
+        config.timeoutIntervalForRequest = 45
+        config.timeoutIntervalForResource = 180
+        return URLSession(configuration: config)
+    }()
+
     // MARK: - File Listing
 
     /// List audio files in Google Drive (optionally in a specific folder)
@@ -173,7 +182,7 @@ final class GoogleDriveService {
         var request = URLRequest(url: components.url!)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await listSession.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw DriveError.invalidResponse }
         if http.statusCode == 401 { throw DriveError.unauthorized }
         guard http.statusCode == 200 else { throw DriveError.serverError(http.statusCode) }

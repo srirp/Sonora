@@ -180,16 +180,21 @@ final class GoogleDriveAuthManager {
 
     // MARK: - Private Methods
 
+    /// Signed in as long as a refresh token is stored. Only Google actually rejecting that token
+    /// (revoked / expired) signs the user out; no signal at launch must not.
     private func checkExistingAuth() async {
-        do {
-            let refreshToken = try KeychainHelper.shared.loadString(forKey: refreshTokenKey)
-            if !refreshToken.isEmpty {
-                _ = try await refreshAccessToken()
-                isSignedIn = true
-            }
-        } catch {
-            // No valid tokens, user needs to sign in
+        guard let refreshToken = try? KeychainHelper.shared.loadString(forKey: refreshTokenKey),
+              !refreshToken.isEmpty else {
             isSignedIn = false
+            return
+        }
+        isSignedIn = true
+        do {
+            _ = try await refreshAccessToken()
+        } catch GoogleDriveService.DriveError.unauthorized {
+            await signOut()
+        } catch {
+            debugLog("DEBUG Auth: token refresh failed at launch, staying signed in: \(error.localizedDescription)")
         }
     }
 
@@ -298,6 +303,15 @@ final class GoogleDriveAuthManager {
         pkceVerifier = nil
     }
 
+    /// Waits for a connection instead of failing at once on a weak signal.
+    private static let tokenSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.waitsForConnectivity = true
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 90
+        return URLSession(configuration: config)
+    }()
+
     private func refreshAccessToken() async throws -> String {
         let refreshToken = try KeychainHelper.shared.loadString(forKey: refreshTokenKey)
 
@@ -319,7 +333,12 @@ final class GoogleDriveAuthManager {
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
 
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let (data, urlResponse) = try await Self.tokenSession.data(for: request)
+        if let http = urlResponse as? HTTPURLResponse, http.statusCode != 200 {
+            let code = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            if code == "invalid_grant" { throw GoogleDriveService.DriveError.unauthorized }
+            throw GoogleDriveService.DriveError.serverError(http.statusCode)
+        }
         let response = try JSONDecoder().decode(TokenResponse.self, from: data)
 
         // Google may not return a new refresh token
