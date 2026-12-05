@@ -45,6 +45,19 @@ final class PlaybackEngine {
     private var timer: Timer?
     private(set) var duration: TimeInterval = 0
 
+    // MARK: Streaming (a Drive song that isn't downloaded yet): played by AVPlayer, so no EQ until
+    // the download finishes and `handoffToEngine` moves it onto the engine.
+    private var streamPlayer: AVPlayer?
+    private var streamLoader: DriveStreamLoader?
+    private var streamTimeObserver: Any?
+    private var streamEndObserver: NSObjectProtocol?
+    private var streamStatusObservation: NSKeyValueObservation?
+    /// The stream is ready to play (first data decoded).
+    var onStreamReady: (() -> Void)?
+    /// The stream can't be played (e.g. the download failed).
+    var onStreamFailed: ((String) -> Void)?
+    var isStreaming: Bool { streamPlayer != nil }
+
     weak var delegate: PlaybackEngineDelegate?
 
     /// Wired by the view model so steering-wheel / CarPlay / lock-screen skip buttons work.
@@ -94,6 +107,7 @@ final class PlaybackEngine {
     // MARK: - Loading
 
     func load(track: Track, autoPlay: Bool = true) {
+        teardownStream()
         currentTrack = track
         loadToken += 1
         let token = loadToken
@@ -175,6 +189,12 @@ final class PlaybackEngine {
     // MARK: - Transport
 
     func play() {
+        if let player = streamPlayer {
+            try? AVAudioSession.sharedInstance().setActive(true)
+            player.play()
+            isPlaying = true
+            return
+        }
         guard audioFile != nil else { return }
         try? AVAudioSession.sharedInstance().setActive(true)
         applyEQ()
@@ -207,6 +227,12 @@ final class PlaybackEngine {
     }
 
     func pause() {
+        if let player = streamPlayer {
+            pausedTime = currentTime
+            player.pause()
+            isPlaying = false
+            return
+        }
         pausedTime = engine.isRunning ? currentTime : lastKnownTime
         playerNode.pause()
         stopTimer()
@@ -216,21 +242,34 @@ final class PlaybackEngine {
     /// Gently lowers the volume to silence, then pauses (used by the sleep timer).
     func fadeOutAndPause(duration: TimeInterval = 6) async {
         let mixer = engine.mainMixerNode
-        let startVolume = mixer.outputVolume
+        let streamed = streamPlayer
+        let startVolume = streamed?.volume ?? mixer.outputVolume
+        func setVolume(_ value: Float) {
+            if let streamed { streamed.volume = value } else { mixer.outputVolume = value }
+        }
         let steps = 30
         for step in 1...steps {
             try? await Task.sleep(for: .seconds(duration / Double(steps)))
             if Task.isCancelled {
-                mixer.outputVolume = startVolume
+                setVolume(startVolume)
                 return
             }
-            mixer.outputVolume = startVolume * Float(1 - Double(step) / Double(steps))
+            setVolume(startVolume * Float(1 - Double(step) / Double(steps)))
         }
         pause()
-        mixer.outputVolume = startVolume
+        setVolume(startVolume)
     }
 
     func seek(to time: TimeInterval) {
+        if let player = streamPlayer {
+            let target = duration > 0 ? min(max(time, 0), duration) : max(time, 0)
+            pausedTime = target
+            lastKnownTime = target
+            player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+            publishTime()
+            updateNowPlayingInfo()
+            return
+        }
         guard audioFile != nil else { return }
         let wasPlaying = isPlaying
         let target = min(max(time, 0), duration)
@@ -244,6 +283,11 @@ final class PlaybackEngine {
 
     /// Current position in seconds.
     var currentTime: TimeInterval {
+        if let player = streamPlayer {
+            let seconds = player.currentTime().seconds
+            guard seconds.isFinite else { return pausedTime }
+            return duration > 0 ? min(max(seconds, 0), duration) : max(seconds, 0)
+        }
         guard isPlaying,
               let nodeTime = playerNode.lastRenderTime,
               let playerTime = playerNode.playerTime(forNodeTime: nodeTime) else {
@@ -251,6 +295,125 @@ final class PlaybackEngine {
         }
         let seconds = (Double(startFrame) + Double(playerTime.sampleTime)) / playerTime.sampleRate
         return min(max(seconds, 0), duration)
+    }
+
+    // MARK: - Streaming
+
+    /// Plays a not-yet-downloaded Drive song straight from the network (through `loader`, which
+    /// shares the download that fills the cache). No equalizer in this mode.
+    func loadStream(track: Track, loader: DriveStreamLoader, autoPlay: Bool, startAt: TimeInterval) {
+        teardownStream()
+        currentTrack = track
+        loadToken += 1
+        loudness = nil
+        currentURL = nil
+        audioFile = nil
+        generation += 1
+        playerNode.stop()
+        stopTimer()
+        pausedTime = startAt
+        lastKnownTime = startAt
+        duration = track.duration
+        try? AVAudioSession.sharedInstance().setActive(true)
+
+        let item = AVPlayerItem(asset: loader.makeAsset())
+        let player = AVPlayer(playerItem: item)
+        player.automaticallyWaitsToMinimizeStalling = true
+        streamPlayer = player
+        streamLoader = loader
+
+        streamStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            let status = item.status
+            let message = item.error?.localizedDescription
+            let seconds = item.duration.seconds
+            Task { @MainActor [weak self] in
+                self?.streamStatusChanged(status, errorMessage: message, itemDuration: seconds)
+            }
+        }
+        streamEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.streamFinished() }
+        }
+        streamTimeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.publishTime() }
+        }
+
+        if startAt > 0 { player.seek(to: CMTime(seconds: startAt, preferredTimescale: 600)) }
+        if autoPlay {
+            player.play()
+            isPlaying = true
+        } else {
+            isPlaying = false
+        }
+        updateNowPlayingInfo()
+    }
+
+    private func streamStatusChanged(_ status: AVPlayerItem.Status, errorMessage: String?, itemDuration: Double) {
+        guard streamPlayer != nil else { return }
+        switch status {
+        case .readyToPlay:
+            if itemDuration.isFinite, itemDuration > 0 { duration = itemDuration }
+            publishTime()
+            updateNowPlayingInfo()
+            onStreamReady?()
+        case .failed:
+            isPlaying = false
+            onStreamFailed?(errorMessage ?? "Couldn't stream this song.")
+        default:
+            break
+        }
+    }
+
+    private func streamFinished() {
+        guard streamPlayer != nil else { return }
+        pausedTime = duration
+        lastKnownTime = duration
+        isPlaying = false
+        delegate?.playbackEngineTrackDidFinish()
+    }
+
+    /// The whole file is on disk (`track.localFileURL` is set): continue the same song, at the same
+    /// position, through the engine so the equalizer and normalization apply from here on.
+    func handoffToEngine(track: Track) {
+        guard streamPlayer != nil, currentTrack?.id == track.id else { return }
+        let position = currentTime
+        let wasPlaying = isPlaying
+        load(track: track, autoPlay: false)   // also tears the stream down
+        guard audioFile != nil else {
+            isPlaying = false
+            onStreamFailed?("Couldn't open the downloaded song.")
+            return
+        }
+        seek(to: position)
+        if wasPlaying { play() }
+    }
+
+    /// Seconds of the stream that are already buffered ahead of the playhead.
+    var streamBufferedAhead: TimeInterval {
+        guard let item = streamPlayer?.currentItem else { return 0 }
+        let now = currentTime
+        for value in item.loadedTimeRanges {
+            let range = value.timeRangeValue
+            let start = range.start.seconds, end = (range.start + range.duration).seconds
+            if now >= start - 0.5, now <= end { return max(0, end - now) }
+        }
+        return 0
+    }
+
+    private func teardownStream() {
+        guard let player = streamPlayer else { return }
+        if let observer = streamTimeObserver { player.removeTimeObserver(observer) }
+        if let observer = streamEndObserver { NotificationCenter.default.removeObserver(observer) }
+        streamStatusObservation = nil
+        streamTimeObserver = nil
+        streamEndObserver = nil
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        streamPlayer = nil
+        streamLoader = nil
     }
 
     // MARK: - Graph & scheduling

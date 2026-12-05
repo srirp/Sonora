@@ -58,6 +58,14 @@ final class PlayerViewModel: PlaybackEngineDelegate {
     private var hasRestored = false
     private var lastRecordedID: UUID?
     private var sleepTask: Task<Void, Never>?
+    /// Download behind the song that is currently streaming (not cached yet), if any.
+    private var streamingDownload: DriveDownload?
+    /// Streaming song has enough buffered that prefetching the next ones can't starve it.
+    private var streamBufferReady = false
+    /// True while the current song plays from the network (no equalizer until it has downloaded).
+    var isStreaming: Bool { streamingDownload != nil }
+    /// Seconds of buffer (ahead of the playhead) needed before prefetch starts while streaming.
+    private let prefetchBufferSeconds: TimeInterval = 25
 
     init() {
         engine.delegate = self
@@ -291,6 +299,8 @@ final class PlayerViewModel: PlaybackEngineDelegate {
         currentTime = startAt
         duration = track.duration
         pendingResume = nil
+        streamingDownload = nil
+        streamBufferReady = false
         updateProtected()
         persistState()
 
@@ -328,7 +338,13 @@ final class PlayerViewModel: PlaybackEngineDelegate {
             return
         }
 
-        // Stop the previous song while this one downloads.
+        // Not downloaded yet: play it from the network right away while it downloads.
+        if !DriveCache.shared.isCached(fileID: file.id) {
+            startStreaming(track: track, file: file, autoPlay: autoPlay, startAt: startAt)
+            return
+        }
+
+        // Stop the previous song while this one loads.
         if autoPlay, engine.isPlaying { engine.pause() }
         isLoadingTrack = true
         let token = UUID()
@@ -349,14 +365,7 @@ final class PlayerViewModel: PlaybackEngineDelegate {
                 if startAt > 0 { self.engine.seek(to: startAt) }
                 // Only now start fetching the following songs, so they never slow down the current one.
                 if autoPlay { self.prefetchUpcoming() }
-                // No cover in the file: look it up online without holding up playback.
-                if track.artworkData == nil {
-                    Task { [weak self] in
-                        guard await DriveMetadataStore.shared.ensureArtwork(fileID: file.id, fileName: file.name) else { return }
-                        track.artworkData = DriveMetadataStore.shared.artworkData(for: file.id)
-                        self?.engine.refreshNowPlayingInfo()
-                    }
-                }
+                self.fetchArtworkInBackground(for: track, file: file)
             } catch {
                 guard let self, self.loadToken == token else { return }
                 self.handleLoadFailure(error.localizedDescription)
@@ -378,6 +387,70 @@ final class PlayerViewModel: PlaybackEngineDelegate {
         }
     }
 
+    /// Streams a song that isn't downloaded yet (no equalizer), while one download fills the cache.
+    /// Once the file is complete the same song continues through the engine, with EQ.
+    private func startStreaming(track: Track, file: DriveFile, autoPlay: Bool, startAt: TimeInterval) {
+        let token = UUID()
+        loadToken = token
+        isLoadingTrack = true
+
+        // The song being played gets the whole connection; other downloads resume later.
+        DriveCache.shared.pauseDownloads(except: [file.id])
+        let download = DriveCache.shared.download(for: file)
+        streamingDownload = download
+        streamBufferReady = false
+
+        engine.onStreamReady = { [weak self] in
+            guard let self, self.loadToken == token else { return }
+            self.isLoadingTrack = false
+            self.consecutiveFailures = 0
+        }
+        engine.onStreamFailed = { [weak self] message in
+            guard let self, self.loadToken == token else { return }
+            self.streamingDownload = nil
+            self.handleLoadFailure(message)
+        }
+        engine.loadStream(track: track, loader: DriveStreamLoader(download: download), autoPlay: autoPlay, startAt: startAt)
+        fetchArtworkInBackground(for: track, file: file)
+
+        Task { [weak self] in
+            do {
+                let url = try await download.finished()
+                await DriveMetadataStore.shared.ensure(fileID: file.id, at: url)
+                // Measured before the switch so the volume doesn't jump when the engine takes over.
+                await LoudnessAnalyzer.ensure(trackID: track.id, url: url)
+                guard let self, self.loadToken == token else { return }
+                DriveMetadataStore.shared.apply(to: track, fileID: file.id)
+                track.localFileURL = url.absoluteString
+                self.streamingDownload = nil
+                self.engine.handoffToEngine(track: track)
+                self.prefetchUpcoming()
+            } catch {
+                // If the stream can't continue either, the engine reports it via onStreamFailed.
+                debugLog("DEBUG PlayerViewModel: download behind stream ended: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// No cover in the file: look it up online without holding up playback.
+    private func fetchArtworkInBackground(for track: Track, file: DriveFile) {
+        guard track.artworkData == nil else { return }
+        Task { [weak self] in
+            guard await DriveMetadataStore.shared.ensureArtwork(fileID: file.id, fileName: file.name) else { return }
+            track.artworkData = DriveMetadataStore.shared.artworkData(for: file.id)
+            self?.engine.refreshNowPlayingInfo()
+        }
+    }
+
+    /// Buffer ahead of the playhead for the streaming song, from the player and from how much has downloaded.
+    private func streamBufferSeconds(of download: DriveDownload, duration: TimeInterval, currentTime: TimeInterval) -> TimeInterval {
+        let total = download.totalBytes
+        let viaBytes = (total > 0 && duration > 0)
+            ? Double(download.downloadedBytes) / Double(total) * duration - currentTime
+            : 0
+        return max(engine.streamBufferedAhead, viaBytes, 0)
+    }
+
     private func upcomingDriveFiles() -> [DriveFile] {
         let end = min(queue.count, currentIndex + 1 + DriveCache.shared.prefetchCount)
         guard currentIndex + 1 < end else { return [] }
@@ -395,6 +468,8 @@ final class PlayerViewModel: PlaybackEngineDelegate {
     }
 
     private func prefetchUpcoming() {
+        // While streaming, wait until the current song has a cushion, so prefetch can't make it stutter.
+        if streamingDownload != nil, !streamBufferReady { return }
         DriveCache.shared.prefetch(upcomingDriveFiles())
     }
 
@@ -491,6 +566,11 @@ final class PlayerViewModel: PlaybackEngineDelegate {
     func playbackEngineTimeDidChange(currentTime: TimeInterval, duration: TimeInterval) {
         self.currentTime = currentTime
         self.duration = duration
+        if !streamBufferReady, let download = streamingDownload,
+           streamBufferSeconds(of: download, duration: duration, currentTime: currentTime) >= prefetchBufferSeconds {
+            streamBufferReady = true
+            prefetchUpcoming()
+        }
         if Date().timeIntervalSince(lastStateSave) > 5 { persistState() }
     }
 

@@ -50,7 +50,8 @@ final class DriveCache {
     @ObservationIgnored private var prefetchTask: Task<Void, Never>?
     @ObservationIgnored private let directory: URL
     @ObservationIgnored private let offlineDirectory: URL
-    @ObservationIgnored private var inFlight: [String: Task<URL, Error>] = [:]
+    @ObservationIgnored private var downloads: [String: DriveDownload] = [:]
+    @ObservationIgnored private let partialDirectory: URL
     @ObservationIgnored private var offlineCancelled = false
 
     /// Drive file IDs with a temporary cached copy / a permanent offline copy (for the UI).
@@ -69,11 +70,16 @@ final class DriveCache {
         directory = caches.appendingPathComponent("DriveCache", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
+        // Downloads in progress live apart from the cache, so a half-finished file never counts as cached.
+        partialDirectory = caches.appendingPathComponent("DriveCachePartial", isDirectory: true)
+        try? FileManager.default.createDirectory(at: partialDirectory, withIntermediateDirectories: true)
+
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         offlineDirectory = support.appendingPathComponent("Offline", isDirectory: true)
         try? FileManager.default.createDirectory(at: offlineDirectory, withIntermediateDirectories: true)
 
         removeLegacyStreamingFolder()
+        removeStalePartials()
         refreshCachedIDs()
         refreshOfflineIDs()
     }
@@ -86,13 +92,39 @@ final class DriveCache {
             touch(cached)
             return cached
         }
-        if let running = inFlight[file.id] {
-            return try await running.value
+        return try await download(for: file).finished()
+    }
+
+    /// The running download of a song, or a new one (resuming a partial copy if there is one).
+    /// The stream loader and any waiting caller share it.
+    func download(for file: DriveFile) -> DriveDownload {
+        if let running = downloads[file.id] { return running }
+        let download = DriveDownload(
+            file: file,
+            baseURL: GoogleDriveService.shared.baseURL,
+            partialURL: partialDirectory.appendingPathComponent("\(file.id).partial"),
+            finalize: { partial, file in
+                try await DriveCache.shared.finalizeDownload(partial: partial, for: file)
+            }
+        )
+        downloads[file.id] = download
+        download.onEnd = { [weak self] in
+            Task { @MainActor in
+                if self?.downloads[file.id] === download { self?.downloads[file.id] = nil }
+            }
         }
-        let task = Task { try await self.download(file) }
-        inFlight[file.id] = task
-        defer { inFlight[file.id] = nil }
-        return try await task.value
+        download.start()
+        return download
+    }
+
+    /// Frees the connection for the song the user just picked: stops every other download
+    /// (partial files are kept, so they resume later).
+    func pauseDownloads(except keep: Set<String>) {
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        for (id, download) in downloads where !keep.contains(id) {
+            download.cancel()
+        }
     }
 
     /// Downloads the given songs one after another in the background (one at a time, so they
@@ -124,6 +156,11 @@ final class DriveCache {
     func clear() {
         for entry in entries() where !protectedIDs.contains(entry.id) {
             try? FileManager.default.removeItem(at: entry.url)
+        }
+        // Half-downloaded copies that nothing is downloading right now.
+        let partials = (try? FileManager.default.contentsOfDirectory(at: partialDirectory, includingPropertiesForKeys: nil)) ?? []
+        for url in partials where downloads[url.deletingPathExtension().lastPathComponent] == nil {
+            try? FileManager.default.removeItem(at: url)
         }
         refreshCachedIDs()
     }
@@ -253,66 +290,14 @@ final class DriveCache {
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
     }
 
-    private func download(_ file: DriveFile) async throws -> URL {
-        let service = GoogleDriveService.shared
-        guard let url = URL(string: "\(service.baseURL)/files/\(file.id)?alt=media") else {
-            throw GoogleDriveService.DriveError.invalidResponse
-        }
-
-        // Slow or flaky connections fail mid-download; retry, resuming from where it stopped when possible.
-        var resumeData: Data?
-        var lastError: Error = GoogleDriveService.DriveError.invalidResponse
-
-        for attempt in 0..<4 {
-            do {
-                let temp: URL
-                let response: URLResponse
-                if let resumeData {
-                    (temp, response) = try await session.download(resumeFrom: resumeData)
-                } else {
-                    let token = try await GoogleDriveAuthManager.shared.getValidAccessToken()
-                    var request = URLRequest(url: url)
-                    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-                    (temp, response) = try await session.download(for: request)
-                }
-                defer { try? FileManager.default.removeItem(at: temp) }
-                return try store(temp, response: response, for: file)
-            } catch GoogleDriveService.DriveError.unauthorized {
-                // Token may have expired during a long download: start over with a fresh one.
-                resumeData = nil
-                lastError = GoogleDriveService.DriveError.unauthorized
-                if attempt == 3 { throw lastError }
-            } catch let error as GoogleDriveService.DriveError {
-                throw error // permission denied, not found, error page: retrying won't help
-            } catch {
-                if (error as? URLError)?.code == .cancelled || Task.isCancelled { throw error }
-                resumeData = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
-                lastError = error
-                debugLog("DEBUG DriveCache: download attempt \(attempt + 1) failed: \(error.localizedDescription)")
-                try? await Task.sleep(for: .seconds(2 * (attempt + 1)))
-            }
-        }
-        throw lastError
-    }
-
     /// Validates a finished download and moves it into the cache.
-    private func store(_ temp: URL, response: URLResponse, for file: DriveFile) throws -> URL {
-        guard let http = response as? HTTPURLResponse else {
-            throw GoogleDriveService.DriveError.invalidResponse
-        }
-        switch http.statusCode {
-        case 200: break
-        case 401: throw GoogleDriveService.DriveError.unauthorized
-        case 403: throw GoogleDriveService.DriveError.streamingFailed("Permission denied. Cannot access this file.")
-        case 404: throw GoogleDriveService.DriveError.streamingFailed("File not found on Google Drive.")
-        default: throw GoogleDriveService.DriveError.streamingFailed("Server returned status \(http.statusCode)")
-        }
-
+    private func finalizeDownload(partial: URL, for file: DriveFile) throws -> URL {
         // An error page saved as a file would fail confusingly later; catch it here.
-        if let handle = try? FileHandle(forReadingFrom: temp) {
+        if let handle = try? FileHandle(forReadingFrom: partial) {
             let head = (try? handle.read(upToCount: 16)) ?? Data()
             try? handle.close()
             if let first = head.first, first == UInt8(ascii: "<") || first == UInt8(ascii: "{") {
+                try? FileManager.default.removeItem(at: partial)
                 throw GoogleDriveService.DriveError.streamingFailed("Drive returned an error page instead of audio.")
             }
         }
@@ -320,10 +305,21 @@ final class DriveCache {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let destination = directory.appendingPathComponent(file.id).appendingPathExtension(fileExtension(for: file))
         try? FileManager.default.removeItem(at: destination)
-        try FileManager.default.copyItem(at: temp, to: destination)
+        try FileManager.default.moveItem(at: partial, to: destination)
 
         trim()
         return destination
+    }
+
+    /// Half-finished downloads that were never resumed.
+    private func removeStalePartials() {
+        let keys: [URLResourceKey] = [.contentModificationDateKey]
+        let urls = (try? FileManager.default.contentsOfDirectory(at: partialDirectory, includingPropertiesForKeys: keys)) ?? []
+        let cutoff = Date().addingTimeInterval(-3 * 24 * 3600)
+        for url in urls {
+            let date = (try? url.resourceValues(forKeys: Set(keys)))?.contentModificationDate ?? .distantPast
+            if date < cutoff { try? FileManager.default.removeItem(at: url) }
+        }
     }
 
     private func fileExtension(for file: DriveFile) -> String {

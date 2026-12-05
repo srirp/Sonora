@@ -47,6 +47,11 @@ struct PlayerView: View {
                         Text(track.artist)
                             .font(.body)
                             .foregroundColor(.gray)
+                        if playerViewModel.isStreaming {
+                            Label("Streaming · EQ starts once downloaded", systemImage: "arrow.down.circle")
+                                .font(.caption)
+                                .foregroundColor(.gray)
+                        }
                     }
 
                     // Seek Slider
